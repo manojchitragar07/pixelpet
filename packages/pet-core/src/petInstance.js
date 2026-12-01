@@ -8,15 +8,37 @@ import { PetMovementController } from "./petMovementController.js";
  * Self-contained state & controllers for a single active pet on the desktop.
  */
 export class PetInstance {
-  constructor({ id, species, displayName, bounds, rng = Math.random }) {
+  constructor({
+    id,
+    dbId = null,
+    species,
+    displayName,
+    personality = null,
+    settings = null,
+    bounds,
+    rng = Math.random,
+  }) {
     this.id = id;
+    this.dbId = dbId || id;
     this.species = species;
     this.displayName = displayName;
     this.rng = rng;
 
-    this.personality = createIndividualPersonality(species, rng);
+    this.personality =
+      personality && typeof personality === "object"
+        ? { ...createIndividualPersonality(species, rng), ...personality }
+        : createIndividualPersonality(species, rng);
+    this.settings = {
+      movement_speed: 1.0,
+      sound_enabled: false,
+      animation_preferences: {},
+      activity_preferences: {},
+      ...(settings || {}),
+    };
+
     this.behaviour = new PetBehaviourController(species, this.personality, rng);
     this.movement = new PetMovementController(this.personality, rng);
+    this.movement.setSpeedScale(this.settings.movement_speed);
     this.animation = new PetAnimationController(species, rng);
 
     this.movement.setBounds(bounds);
@@ -47,6 +69,13 @@ export class PetInstance {
 
   setPaused(paused) {
     this.behaviour.setPaused(paused);
+  }
+
+  applySettings(nextSettings = {}) {
+    this.settings = { ...this.settings, ...nextSettings };
+    if (nextSettings.movement_speed !== undefined) {
+      this.movement.setSpeedScale(nextSettings.movement_speed);
+    }
   }
 
   interrupt(activity, duration = 1.6, targetPoint = null) {
@@ -117,12 +146,15 @@ export class PetInstance {
   toSnapshot() {
     return {
       id: this.id,
+      dbId: this.dbId,
       speciesId: this.species.id,
       name: this.displayName,
       speciesName: this.species.name,
       speciesType: this.species.speciesType,
       accentColor: this.species.accentColor,
       iconPath: this.species.clips.base.path,
+      personality: this.personality,
+      settings: this.settings,
       activity: this.behaviour.currentActivity,
       activityLabel:
         ACTIVITY_LABELS[this.behaviour.currentActivity] ||

@@ -20,9 +20,16 @@
         <p class="app-subtitle">A little companion for your screen.</p>
       </header>
 
-      <section id="control-panel-mount" class="controls-section" aria-label="Quick pet controls"></section>
-      <section id="pet-collection-mount" aria-label="Pet Collection"></section>
-      <section id="my-pets-mount" aria-label="Active desktop pets"></section>
+      <div id="user-bar-mount"></div>
+      <div id="schema-banner" class="schema-banner" hidden role="status"></div>
+      <div id="auth-mount"></div>
+      <div id="profile-mount"></div>
+
+      <div id="workspace-sections" class="workspace-sections" hidden>
+        <section id="control-panel-mount" class="controls-section" aria-label="Quick pet controls"></section>
+        <section id="pet-collection-mount" aria-label="Pet Collection"></section>
+        <section id="my-pets-mount" aria-label="Active desktop pets"></section>
+      </div>
     </main>
 
     <script type="module" src="./src/main.js"></script>

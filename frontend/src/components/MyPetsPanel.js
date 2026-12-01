@@ -1,18 +1,26 @@
 /**
  * My Pets management section listing every active pet on the desktop with
- * live activity, personality, individual pause/resume, individual remove,
- * and confirmed Remove All.
+ * live activity, personality, per-pet movement/sound settings, pause/resume,
+ * individual remove, and confirmed Remove All.
  */
 export class MyPetsPanel {
   constructor(
     mountEl,
-    { assetsRootUrl = "../assets", onRemovePet, onTogglePause, onRemoveAll }
+    {
+      assetsRootUrl = "../assets",
+      onRemovePet,
+      onTogglePause,
+      onUpdateSettings,
+      onRemoveAll,
+    }
   ) {
     this._assetsRootUrl = assetsRootUrl.replace(/\/+$/, "");
     this._onRemovePet = onRemovePet;
     this._onTogglePause = onTogglePause;
+    this._onUpdateSettings = onUpdateSettings;
     this._onRemoveAll = onRemoveAll;
     this._confirmingRemoveAll = false;
+    this._openSettingsIds = new Set();
 
     this.panelEl = document.createElement("section");
     this.panelEl.className = "section-card my-pets-section";
@@ -35,7 +43,7 @@ export class MyPetsPanel {
     titleRow.append(heading, this.countBadgeEl);
     const sub = document.createElement("p");
     sub.className = "section-sub";
-    sub.textContent = "Each companion acts independently on your screen.";
+    sub.textContent = "Each companion acts independently and saves to your account.";
     titleWrap.append(titleRow, sub);
 
     this.removeAllControls = document.createElement("div");
@@ -110,11 +118,14 @@ export class MyPetsPanel {
     this.listEl.innerHTML = "";
 
     for (const pet of pets) {
-      const row = document.createElement("div");
-      row.className = "my-pet-item";
-      row.dataset.petId = pet.id;
-      if (pet.paused) row.classList.add("is-paused");
-      if (pet.isExiting) row.classList.add("is-exiting");
+      const card = document.createElement("div");
+      card.className = "my-pet-item";
+      card.dataset.petId = pet.id;
+      if (pet.paused) card.classList.add("is-paused");
+      if (pet.isExiting) card.classList.add("is-exiting");
+
+      const topRow = document.createElement("div");
+      topRow.className = "my-pet-top-row";
 
       const left = document.createElement("div");
       left.className = "my-pet-left";
@@ -156,6 +167,22 @@ export class MyPetsPanel {
       const actions = document.createElement("div");
       actions.className = "my-pet-actions";
 
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "btn btn-ghost btn-xs btn-pet-settings";
+      settingsBtn.textContent = this._openSettingsIds.has(pet.id)
+        ? "DONE"
+        : "TUNE";
+      settingsBtn.disabled = pet.isExiting;
+      settingsBtn.addEventListener("click", () => {
+        if (this._openSettingsIds.has(pet.id)) {
+          this._openSettingsIds.delete(pet.id);
+        } else {
+          this._openSettingsIds.add(pet.id);
+        }
+        this.update(roster);
+      });
+
       const pauseBtn = document.createElement("button");
       pauseBtn.type = "button";
       pauseBtn.className = "btn btn-ghost btn-xs btn-pet-pause";
@@ -170,9 +197,43 @@ export class MyPetsPanel {
       removeBtn.disabled = pet.isExiting;
       removeBtn.addEventListener("click", () => this._onRemovePet?.(pet.id));
 
-      actions.append(pauseBtn, removeBtn);
-      row.append(left, actions);
-      this.listEl.appendChild(row);
+      actions.append(settingsBtn, pauseBtn, removeBtn);
+      topRow.append(left, actions);
+      card.appendChild(topRow);
+
+      if (this._openSettingsIds.has(pet.id) && !pet.isExiting) {
+        const speedVal = Number(pet.settings?.movement_speed ?? 1.0);
+        const soundOn = Boolean(pet.settings?.sound_enabled);
+        const drawer = document.createElement("div");
+        drawer.className = "pet-settings-drawer";
+        drawer.innerHTML = `
+          <label class="pet-setting-control">
+            <span>Speed: <strong>${speedVal.toFixed(1)}×</strong></span>
+            <input type="range" min="0.5" max="2.0" step="0.1" value="${speedVal}" class="pet-speed-slider" />
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" class="pet-sound-toggle" ${soundOn ? "checked" : ""} />
+            <span>Sound effects</span>
+          </label>
+        `;
+        const slider = drawer.querySelector(".pet-speed-slider");
+        const soundChk = drawer.querySelector(".pet-sound-toggle");
+        slider.addEventListener("change", () => {
+          this._onUpdateSettings?.(pet.id, {
+            movement_speed: Number(slider.value),
+            sound_enabled: soundChk.checked,
+          });
+        });
+        soundChk.addEventListener("change", () => {
+          this._onUpdateSettings?.(pet.id, {
+            movement_speed: Number(slider.value),
+            sound_enabled: soundChk.checked,
+          });
+        });
+        card.appendChild(drawer);
+      }
+
+      this.listEl.appendChild(card);
     }
   }
 }

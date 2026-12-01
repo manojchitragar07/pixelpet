@@ -1,4 +1,5 @@
-:root {
+:root,
+html[data-theme="warm-retro"] {
   --bg-page: #f3efe6;
   --bg-page-accent: #e8e1d3;
   --surface-card: #fcfaf5;
@@ -11,7 +12,27 @@
   --accent-primary: #f4a261;
   --accent-primary-hover: #e88d48;
   --accent-primary-ink: #2d232e;
+}
 
+html[data-theme="pastel-mint"] {
+  --bg-page: #e9f5ef;
+  --surface-card: #f8fcfa;
+  --surface-soft: #e3f2eb;
+  --border-soft: #c5ded2;
+  --accent-primary: #74c69d;
+  --accent-primary-hover: #52b788;
+}
+
+html[data-theme="cozy-lavender"] {
+  --bg-page: #f1edf8;
+  --surface-card: #fbfaff;
+  --surface-soft: #eae3f5;
+  --border-soft: #d4c9e8;
+  --accent-primary: #b892ff;
+  --accent-primary-hover: #a076f9;
+}
+
+:root {
   --accent-danger: #f28482;
   --accent-danger-hover: #e56b6f;
 
@@ -514,14 +535,313 @@ html[data-runtime="web"] .app-shell {
 
 .my-pet-item {
   display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.6rem 0.78rem;
+  background: var(--surface-soft);
+  border: 2px solid var(--border-pixel);
+  border-radius: var(--radius-md);
+}
+
+.my-pet-top-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.65rem;
-  padding: 0.55rem 0.75rem;
+}
+
+.pet-settings-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 2px dashed var(--border-soft);
+  font-size: 0.8rem;
+}
+
+.pet-setting-control {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+/* Workspace, User Bar, Auth & Profile */
+.workspace-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.schema-banner {
+  background: #fff4d6;
+  border: 2.5px solid var(--border-pixel);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 1rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #5c3d00;
+}
+
+.user-bar {
+  background: var(--surface-card);
+  border: 2.5px solid var(--border-pixel);
+  border-radius: var(--radius-md);
+  box-shadow: 4px 4px 0 var(--border-pixel);
+  padding: 0.6rem 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.user-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.user-bar-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 2px solid var(--border-pixel);
+  object-fit: cover;
+}
+
+.user-bar-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.user-bar-name {
+  font-family: var(--font-pixel);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.user-bar-email {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.user-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+/* Auth Card */
+.auth-card {
+  max-width: 440px;
+  width: 100%;
+  margin: 0.5rem auto 0;
+  padding: 1.5rem 1.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.auth-mascot-strip {
+  display: flex;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.auth-mascot {
+  width: 48px;
+  height: 48px;
+  padding: 4px;
+  background: var(--surface-soft);
+  border: 2px solid var(--border-pixel);
+  border-radius: 12px;
+  box-shadow: 2px 2px 0 var(--border-pixel);
+}
+
+.auth-heading-wrap {
+  text-align: center;
+}
+
+.auth-title {
+  margin: 0;
+  font-family: var(--font-pixel);
+  font-size: 1.15rem;
+  letter-spacing: 0.08em;
+}
+
+.auth-sub {
+  margin: 0.3rem 0 0;
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.field-label {
+  font-family: var(--font-pixel);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.field-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0.5rem 0.75rem;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  color: var(--ink-primary);
+  background: #ffffff;
+  border: 2px solid var(--border-pixel);
+  border-radius: var(--radius-sm);
+}
+
+.field-input:focus {
+  outline: 3px solid rgba(244, 162, 97, 0.35);
+}
+
+.field-hint {
+  margin: -0.2rem 0 0;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.auth-submit {
+  margin-top: 0.2rem;
+  width: 100%;
+}
+
+.auth-links {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.link-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0.25rem 0;
+  font-family: var(--font-ui);
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.link-btn.link-strong {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.auth-feedback {
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--border-pixel);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.auth-feedback[data-kind="error"] {
+  background: #ffe3e3;
+  color: #8f1d24;
+}
+
+.auth-feedback[data-kind="success"] {
+  background: #dcfce7;
+  color: #14532d;
+}
+
+/* Profile Card */
+.profile-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.75rem;
+  margin-bottom: 0.9rem;
   background: var(--surface-soft);
   border: 2px solid var(--border-pixel);
   border-radius: var(--radius-md);
+}
+
+.profile-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 2px solid var(--border-pixel);
+  object-fit: cover;
+}
+
+.profile-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.82rem;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.profile-subcard {
+  background: var(--surface-soft);
+  border: 2px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.danger-subcard {
+  border-color: #f28482;
+  background: #fff6f6;
+}
+
+.subcard-title {
+  margin: 0;
+  font-family: var(--font-pixel);
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+}
+
+.danger-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #7f1d1d;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+@media (max-width: 660px) {
+  .profile-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .my-pet-item.is-paused {

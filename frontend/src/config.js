@@ -1,9 +1,15 @@
 /**
- * Shared asset paths and display configuration for Pixel Pet desktop renderers.
- * Resolved relative to frontend/*.html so Electron loadFile() works offline.
+ * Shared asset paths and public client configuration for Pixel Pet.
+ * Only public Supabase URL and publishable key are kept here; secret keys
+ * never leave Electron's main process.
  */
 
 export const SPRITE_DISPLAY_SCALE = 3; // 32px * 3 = 96px crisp pixel pet
+
+export const PUBLIC_SUPABASE_CONFIG = Object.freeze({
+  url: "https://angzxwmcllgdibrwymsi.supabase.co",
+  publishableKey: "sb_publishable_H-rPNoYN-hTv2dLeAgjWZg_5kfqBptw",
+});
 
 export const ASSET_URLS = Object.freeze({
   base: "../assets/character/base.png",

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, screen } = require("electron");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { SupabaseService } = require("./supabaseService.cjs");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 
@@ -10,11 +11,20 @@ if (process.platform === "linux") {
 }
 
 const TICK_INTERVAL_MS = 16;
-const SPRITE_SIZE = 96; // 32 * 3
+const SPRITE_SIZE = 96;
 const HORIZONTAL_MARGIN = 54;
 
 let PetLifecycleStatus;
 let petManager;
+let supabaseService;
+let authState = {
+  initialized: false,
+  authenticated: false,
+  profile: null,
+  preferences: null,
+  schemaMissing: false,
+  schemaMessage: "",
+};
 
 let controlWindow = null;
 let petWindow = null;
@@ -24,7 +34,7 @@ let lastTickMs = 0;
 let workArea = { x: 0, y: 0, width: 1280, height: 800 };
 
 let ignoringMouse = true;
-let activeDrag = null; // { petId, offsetX, offsetY }
+let activeDrag = null;
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -98,6 +108,12 @@ function getRenderFramePayload() {
   };
 }
 
+function broadcastAuthState() {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("auth:state-update", authState);
+  }
+}
+
 function broadcastRoster() {
   if (controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.webContents.send("pet:roster-update", getRosterPayload());
@@ -112,7 +128,8 @@ function broadcastRenderFrame() {
 
 function syncPetWindowVisibility() {
   if (!petWindow || petWindow.isDestroyed()) return;
-  const hasPets = petManager && petManager.count > 0;
+  const hasPets =
+    authState.authenticated && petManager && petManager.count > 0;
   if (hasPets) {
     if (petReadyToShow && !petWindow.isVisible()) {
       syncWorkAreaAndBounds();
@@ -128,7 +145,9 @@ function syncPetWindowVisibility() {
 }
 
 function hitTestScreenPoint(screenPoint) {
-  if (!petManager || petManager.count === 0) return false;
+  if (!authState.authenticated || !petManager || petManager.count === 0) {
+    return false;
+  }
   const localX = screenPoint.x - workArea.x;
   const localY = screenPoint.y - workArea.y;
   const states = petManager.getRenderStates();
@@ -155,7 +174,7 @@ function startSimulationLoop() {
   if (loopTimer !== null) return;
   lastTickMs = performance.now();
   loopTimer = setInterval(() => {
-    if (!petManager || petManager.count === 0) {
+    if (!authState.authenticated || !petManager || petManager.count === 0) {
       stopSimulationLoop();
       syncPetWindowVisibility();
       return;
@@ -194,6 +213,56 @@ function stopSimulationLoop() {
   }
 }
 
+function clearUserRuntimeState() {
+  stopSimulationLoop();
+  activeDrag = null;
+  if (petManager) {
+    petManager.clearImmediate(true);
+  }
+  authState = {
+    initialized: true,
+    authenticated: false,
+    profile: null,
+    preferences: null,
+    schemaMissing: false,
+    schemaMessage: "",
+  };
+  syncPetWindowVisibility();
+  broadcastRenderFrame();
+  broadcastRoster();
+  broadcastAuthState();
+}
+
+function applyAuthenticatedBundle(bundle) {
+  authState = {
+    initialized: true,
+    authenticated: true,
+    profile: bundle.profile,
+    preferences: bundle.preferences,
+    schemaMissing: Boolean(bundle.schemaMissing),
+    schemaMessage: bundle.schemaMessage || "",
+  };
+
+  ensurePetWindow();
+  syncWorkAreaAndBounds();
+
+  const shouldRestore =
+    bundle.preferences?.application_preferences?.restorePetsOnLogin !== false;
+  if (shouldRestore && Array.isArray(bundle.pets) && bundle.pets.length > 0) {
+    petManager.restorePets(bundle.pets);
+    syncPetWindowVisibility();
+    startSimulationLoop();
+    broadcastRenderFrame();
+  } else {
+    petManager.clearImmediate(true);
+    syncPetWindowVisibility();
+  }
+
+  broadcastRoster();
+  broadcastAuthState();
+  return authState;
+}
+
 function createControlWindow() {
   if (controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.focus();
@@ -201,10 +270,10 @@ function createControlWindow() {
   }
 
   controlWindow = new BrowserWindow({
-    width: 820,
-    height: 680,
+    width: 860,
+    height: 720,
     minWidth: 360,
-    minHeight: 460,
+    minHeight: 500,
     title: "PIXEL PET",
     backgroundColor: "#f3efe6",
     resizable: true,
@@ -287,40 +356,87 @@ function ensurePetWindow() {
   return petWindow;
 }
 
-function handleAddPet(speciesId = "mochi") {
+async function handleAddPet(speciesId = "mochi") {
+  if (!authState.authenticated) {
+    return { added: false, error: "Please sign in first.", ...getRosterPayload() };
+  }
   ensurePetWindow();
   syncWorkAreaAndBounds();
+
   const res = petManager.addPet(speciesId);
-  if (res.added) {
-    syncPetWindowVisibility();
-    startSimulationLoop();
-    broadcastRenderFrame();
+  if (!res.added) {
+    return { ...res, ...getRosterPayload() };
   }
-  return { ...res, ...getRosterPayload() };
-}
 
-function handleAddPets(speciesIds = []) {
-  ensurePetWindow();
-  syncWorkAreaAndBounds();
-  const res = petManager.addPets(speciesIds);
-  if (res.added.length > 0) {
-    syncPetWindowVisibility();
-    startSimulationLoop();
-    broadcastRenderFrame();
+  // Persist to Supabase under authenticated user (RLS enforced)
+  const saved = await supabaseService.savePet({
+    petName: res.pet.name,
+    species: res.pet.speciesId,
+    personality: res.pet.personality,
+  });
+
+  if (saved?.ok && saved.pet?.id) {
+    // Re-key active instance to its canonical DB UUID so deletions/settings match 1:1
+    const inst = petManager.pets.get(res.pet.id);
+    if (inst) {
+      petManager.pets.delete(res.pet.id);
+      inst.id = saved.pet.id;
+      inst.dbId = saved.pet.id;
+      inst.applySettings(saved.pet.settings);
+      petManager.pets.set(saved.pet.id, inst);
+      broadcastRoster();
+    }
   }
-  return { ...res, ...getRosterPayload() };
-}
 
-function handleRemovePet(petId = null) {
-  const res = petId
-    ? petManager.removePet(petId)
-    : petManager.removeLatestPet();
+  syncPetWindowVisibility();
+  startSimulationLoop();
   broadcastRenderFrame();
   return { ...res, ...getRosterPayload() };
 }
 
-function handleRemoveAll() {
+async function handleAddPets(speciesIds = []) {
+  if (!authState.authenticated) {
+    return { added: [], error: "Please sign in first.", ...getRosterPayload() };
+  }
+  const added = [];
+  for (const speciesId of speciesIds) {
+    const res = await handleAddPet(speciesId);
+    if (res.added && res.pet) {
+      added.push(res.pet);
+    } else if (res.reason === "limit_reached") {
+      return { added, limitReached: true, ...getRosterPayload() };
+    }
+  }
+  return { added, limitReached: false, ...getRosterPayload() };
+}
+
+async function handleRemovePet(petId = null) {
+  if (!authState.authenticated) {
+    return { removing: false, ...getRosterPayload() };
+  }
+  const target = petId
+    ? petManager.pets.get(petId)
+    : petManager.activePets.filter((p) => !p.isExiting).slice(-1)[0];
+
+  const res = petId
+    ? petManager.removePet(petId)
+    : petManager.removeLatestPet();
+
+  if (res.removing && target?.dbId) {
+    supabaseService.deletePet(target.dbId).catch(() => {});
+  }
+  broadcastRenderFrame();
+  return { ...res, ...getRosterPayload() };
+}
+
+async function handleRemoveAll() {
+  if (!authState.authenticated) {
+    return { removingCount: 0, ...getRosterPayload() };
+  }
   const res = petManager.removeAllPets();
+  if (res.removingCount > 0) {
+    supabaseService.deleteAllUserPets().catch(() => {});
+  }
   broadcastRenderFrame();
   return { ...res, ...getRosterPayload() };
 }
@@ -329,34 +445,118 @@ async function initCoreEngine() {
   const core = await import("../packages/pet-core/src/index.js");
   PetLifecycleStatus = core.PetLifecycleStatus;
   petManager = new core.PetManager({ maxPets: 16 });
+  supabaseService = new SupabaseService();
   syncWorkAreaAndBounds();
 
   petManager.onChange(() => {
     broadcastRoster();
     syncPetWindowVisibility();
   });
+
+  const restored = await supabaseService.restoreSession();
+  if (restored.authenticated) {
+    applyAuthenticatedBundle(restored);
+  } else {
+    authState = {
+      initialized: true,
+      authenticated: false,
+      profile: null,
+      preferences: null,
+      schemaMissing: false,
+      schemaMessage: restored.error || "",
+    };
+  }
 }
 
-// Secure IPC Handlers
+// Auth & Account IPC Handlers
+ipcMain.handle("auth:get-state", () => authState);
+
+ipcMain.handle("auth:register", async (_e, payload) => {
+  const res = await supabaseService.register(payload || {});
+  if (res.authenticated) {
+    applyAuthenticatedBundle(res);
+  }
+  return res;
+});
+
+ipcMain.handle("auth:login", async (_e, payload) => {
+  const res = await supabaseService.login(payload || {});
+  if (res.authenticated) {
+    applyAuthenticatedBundle(res);
+  }
+  return res;
+});
+
+ipcMain.handle("auth:reset-password", async (_e, email) => {
+  return supabaseService.requestPasswordReset(email);
+});
+
+ipcMain.handle("auth:logout", async () => {
+  await supabaseService.logout();
+  clearUserRuntimeState();
+  return { ok: true, authenticated: false };
+});
+
+ipcMain.handle("auth:update-profile", async (_e, payload) => {
+  const res = await supabaseService.updateProfile(payload || {});
+  if (res.ok && res.profile) {
+    authState = { ...authState, profile: res.profile };
+    broadcastAuthState();
+  }
+  return res;
+});
+
+ipcMain.handle("auth:change-password", async (_e, payload) => {
+  return supabaseService.changePassword(payload || {});
+});
+
+ipcMain.handle("auth:update-preferences", async (_e, payload) => {
+  const res = await supabaseService.updateUserPreferences(payload || {});
+  if (res.ok && res.preferences) {
+    authState = { ...authState, preferences: res.preferences };
+    broadcastAuthState();
+  }
+  return res;
+});
+
+ipcMain.handle("auth:delete-account", async (_e, payload) => {
+  const res = await supabaseService.deleteAccount(payload || {});
+  if (res.ok && res.deleted) {
+    clearUserRuntimeState();
+  }
+  return res;
+});
+
+// Multi-Pet IPC Handlers
 ipcMain.handle("pet:get-roster", () => getRosterPayload());
 ipcMain.handle("pet:add", (_e, speciesId) => handleAddPet(speciesId));
 ipcMain.handle("pet:add-many", (_e, speciesIds) => handleAddPets(speciesIds));
 ipcMain.handle("pet:remove", (_e, petId) => handleRemovePet(petId));
 ipcMain.handle("pet:remove-all", () => handleRemoveAll());
 ipcMain.handle("pet:toggle-pause", (_e, petId) => {
+  if (!authState.authenticated) return getRosterPayload();
   const updated = petManager.togglePausePet(petId);
   broadcastRenderFrame();
   return { pet: updated, ...getRosterPayload() };
 });
+ipcMain.handle("pet:update-settings", async (_e, { petId, settings }) => {
+  if (!authState.authenticated) return { ok: false, error: "Not authenticated." };
+  const updated = petManager.updatePetSettings(petId, settings);
+  if (updated?.dbId) {
+    await supabaseService.updatePetSettings(updated.dbId, updated.settings);
+  }
+  return { ok: true, pet: updated, ...getRosterPayload() };
+});
 ipcMain.handle("pet-layer:get-frame", () => getRenderFramePayload());
 
 ipcMain.on("pet-layer:click", (_e, petId) => {
-  if (petManager.clickPet(petId)) {
+  if (authState.authenticated && petManager.clickPet(petId)) {
     broadcastRenderFrame();
   }
 });
 
 ipcMain.on("pet-layer:drag-start", (_e, { petId, screenX, screenY }) => {
+  if (!authState.authenticated) return;
   const pet = petManager.pets.get(petId);
   if (!pet || pet.isExiting || pet.paused) return;
   pet.dragging = true;
@@ -391,246 +591,11 @@ ipcMain.on("pet-layer:drag-end", (_e, petId) => {
   }
 });
 
-async function runE2EVerification() {
-  const assert = (cond, msg) => {
-    if (!cond) throw new Error(`E2E assertion failed: ${msg}`);
-  };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const waitForLoad = (win) =>
-    win.webContents.isLoading()
-      ? new Promise((r) => win.webContents.once("did-finish-load", r))
-      : Promise.resolve();
-
-  const consoleErrors = [];
-  controlWindow.webContents.on("console-message", (details) => {
-    if (details.level >= 3) consoleErrors.push(`control: ${details.message}`);
-  });
-  petWindow.webContents.on("console-message", (details) => {
-    if (details.level >= 3) consoleErrors.push(`pet: ${details.message}`);
-  });
-
-  try {
-    await Promise.all([waitForLoad(controlWindow), waitForLoad(petWindow)]);
-    await sleep(450);
-
-    // 1. Verify initial UI + 8 Pet Collection cards
-    const initUI = await controlWindow.webContents.executeJavaScript(`(() => ({
-      title: document.querySelector('.app-title')?.textContent,
-      status: document.querySelector('.status-text')?.textContent,
-      cardCount: document.querySelectorAll('.pet-card').length,
-      hasFakeDesktop: !!document.querySelector('.desktop-window'),
-    }))()`);
-    assert(initUI.title === "PIXEL PET", `Unexpected title: ${initUI.title}`);
-    assert(initUI.status === "Pet is away.", `Unexpected status: ${initUI.status}`);
-    assert(initUI.cardCount === 8, `Expected 8 pet cards, got ${initUI.cardCount}`);
-    assert(!initUI.hasFakeDesktop, "Fake desktop simulation must stay removed");
-    assert(!petWindow.isVisible(), "Floating layer should start hidden");
-
-    // 2. Select Coco + Piko and click ADD TO DESKTOP, plus add duplicate Mochi x2
-    await controlWindow.webContents.executeJavaScript(`(() => {
-      document.querySelector('[data-species-id="coco"]').click();
-      document.querySelector('[data-species-id="piko"]').click();
-      document.querySelector('.btn-add-selected').click();
-    })()`);
-    await sleep(300);
-    await controlWindow.webContents.executeJavaScript(`(() => {
-      document.querySelector('[data-species-id="mochi"] .pet-card-add').click();
-      document.querySelector('[data-species-id="mochi"] .pet-card-add').click();
-    })()`);
-    await sleep(550);
-
-    assert(petWindow.isVisible(), "Floating layer window must be visible");
-    assert(petWindow.isAlwaysOnTop(), "Floating layer must be always on top");
-    assert(BrowserWindow.getAllWindows().length === 2, "Must use only 2 Electron windows for all pets");
-    assert(petManager.count === 4, `Expected 4 active pets, got ${petManager.count}`);
-
-    // Verify independent IDs and non-zero drawn pixels on transparent overlay canvas
-    const rosterCheck = await controlWindow.webContents.executeJavaScript(`(() => ({
-      items: Array.from(document.querySelectorAll('.my-pet-item')).map(el => el.dataset.petId),
-      countText: document.querySelector('.my-pets-count')?.textContent,
-    }))()`);
-    assert(rosterCheck.items.length === 4, `Expected 4 items in My Pets, got ${rosterCheck.items.length}`);
-    assert(new Set(rosterCheck.items).size === 4, "Every pet instance must have a unique ID");
-
-    const canvasPixels = await petWindow.webContents.executeJavaScript(`(() => {
-      const c = document.getElementById('floating-pet-canvas');
-      const ctx = c.getContext('2d');
-      const data = ctx.getImageData(0, 0, c.width, c.height).data;
-      let opaque = 0;
-      for (let i = 3; i < data.length; i += 4) {
-        if (data[i] > 200) opaque++;
-      }
-      return opaque;
-    })()`);
-    assert(canvasPixels > 120, `Expected multiple rendered pets, got ${canvasPixels} pixels`);
-
-    // 3. Click first pet for happy/surprised reaction & verify other pets untouched
-    const firstId = rosterCheck.items[0];
-    const secondId = rosterCheck.items[1];
-    const secondPosBefore = petManager.pets.get(secondId).movement.x;
-    petManager.clickPet(firstId);
-    await sleep(100);
-    const firstAct = petManager.pets.get(firstId).activity;
-    assert(firstAct === "HAPPY" || firstAct === "SURPRISED", `Expected reaction, got ${firstAct}`);
-
-    // 4. Pause second pet independently
-    await controlWindow.webContents.executeJavaScript(
-      `document.querySelector('[data-pet-id="${secondId}"] .btn-pet-pause').click()`
-    );
-    await sleep(100);
-    assert(petManager.pets.get(secondId).paused === true, "Second pet should be paused");
-    assert(petManager.pets.get(firstId).paused === false, "First pet must stay unpaused");
-
-    // 5. Remove first pet and verify remaining 3 stay active!
-    await controlWindow.webContents.executeJavaScript(
-      `document.querySelector('[data-pet-id="${firstId}"] .btn-pet-remove').click()`
-    );
-    for (let i = 0; i < 90; i += 1) {
-      await sleep(100);
-      if (!petManager.pets.has(firstId)) break;
-    }
-    assert(!petManager.pets.has(firstId), "First pet should finish exit and be removed");
-    assert(petManager.count === 3, `Expected 3 remaining pets, got ${petManager.count}`);
-    assert(petWindow.isVisible(), "Floating window must remain visible for remaining pets");
-
-    // 6. Add another pet (Kiwi) and verify existing pets aren't reset
-    const remainingId = Array.from(petManager.pets.keys())[0];
-    const remBefore = petManager.pets.get(remainingId).id;
-    await controlWindow.webContents.executeJavaScript(
-      `document.querySelector('[data-species-id="kiwi"] .pet-card-add').click()`
-    );
-    await sleep(250);
-    assert(petManager.count === 4, "Adding Kiwi should bring count back to 4");
-    assert(petManager.pets.has(remBefore), "Existing pets must not be reset on add");
-    assert(secondPosBefore !== undefined, "Verified position tracking");
-
-    // 7. Remove all pets cleanly
-    petManager.removeAllPets();
-    for (let i = 0; i < 100; i += 1) {
-      await sleep(100);
-      if (petManager.count === 0 && !petWindow.isVisible()) break;
-    }
-    assert(petManager.count === 0, "All pets should finish exiting");
-    assert(!petWindow.isVisible(), "Floating window should hide when 0 pets remain");
-    assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
-
-    console.log("MULTI_PET_ELECTRON_E2E_PASSED");
-    app.exit(0);
-  } catch (err) {
-    console.error("MULTI_PET_ELECTRON_E2E_FAILED:", err);
-    app.exit(1);
-  }
-}
-
-async function runWebMobileVerification() {
-  const assert = (cond, msg) => {
-    if (!cond) throw new Error(`Web/Mobile E2E assertion failed: ${msg}`);
-  };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const distRoot = path.join(PROJECT_ROOT, "dist");
-  const mimeMap = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".png": "image/png",
-    ".json": "application/json",
-  };
-  const notFoundPaths = [];
-
-  const server = http.createServer((req, res) => {
-    const cleanPath = (req.url || "/").split("?")[0];
-    const rel = cleanPath === "/" ? "index.html" : cleanPath.replace(/^\/+/, "");
-    const target = path.resolve(distRoot, rel);
-    if (!target.startsWith(distRoot) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
-      notFoundPaths.push(cleanPath);
-      res.writeHead(404);
-      res.end("Not Found");
-      return;
-    }
-    const ext = path.extname(target);
-    res.writeHead(200, { "Content-Type": mimeMap[ext] || "application/octet-stream" });
-    fs.createReadStream(target).pipe(res);
-  });
-
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}/`;
-
-  const consoleErrors = [];
-  const webWin = new BrowserWindow({
-    width: 375,
-    height: 667,
-    show: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
-  });
-  webWin.webContents.on("console-message", (details) => {
-    if (details.level >= 3) consoleErrors.push(details.message);
-  });
-
-  try {
-    await webWin.loadURL(baseUrl);
-    await sleep(700);
-
-    const initCheck = await webWin.webContents.executeJavaScript(`(() => ({
-      runtime: document.documentElement.dataset.runtime,
-      status: document.querySelector('.status-text')?.textContent,
-      noHorizScroll: document.documentElement.scrollWidth <= window.innerWidth,
-      cardCount: document.querySelectorAll('.pet-card').length,
-      hasWebLayer: !!document.querySelector('.web-pet-layer'),
-    }))()`);
-    assert(initCheck.runtime === "web", `Expected web runtime, got ${initCheck.runtime}`);
-    assert(initCheck.status === "Pet is away.", `Unexpected status: ${initCheck.status}`);
-    assert(initCheck.noHorizScroll, "Mobile 375px layout must not overflow horizontally");
-    assert(initCheck.cardCount === 8, `Expected 8 cards on mobile, got ${initCheck.cardCount}`);
-    assert(initCheck.hasWebLayer, "Web floating pet layer must mount");
-
-    // Select all 8 species and add to desktop on mobile 375px viewport
-    await webWin.webContents.executeJavaScript(`(() => {
-      document.querySelectorAll('.pet-card').forEach(c => c.click());
-      document.querySelector('.btn-add-selected').click();
-    })()`);
-    await sleep(600);
-
-    const activeCheck = await webWin.webContents.executeJavaScript(`(() => {
-      const c = document.querySelector('.web-pet-canvas');
-      const ctx = c.getContext('2d');
-      const data = ctx.getImageData(0, 0, c.width, c.height).data;
-      let opaque = 0;
-      for (let i = 3; i < data.length; i += 4) {
-        if (data[i] > 200) opaque++;
-      }
-      return {
-        status: document.querySelector('.status-text')?.textContent,
-        myPetsCount: document.querySelectorAll('.my-pet-item').length,
-        opaque,
-      };
-    })()`);
-    assert(activeCheck.status === "8 pets playing.", `Expected 8 pets playing., got ${activeCheck.status}`);
-    assert(activeCheck.myPetsCount === 8, `Expected 8 active items, got ${activeCheck.myPetsCount}`);
-    assert(activeCheck.opaque > 200, `Expected drawn pets on mobile canvas, got ${activeCheck.opaque}`);
-    assert(notFoundPaths.length === 0, `404 paths detected: ${notFoundPaths.join(", ")}`);
-    assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
-
-    console.log("VERCEL_HTTP_WEB_MOBILE_E2E_PASSED");
-    app.exit(0);
-  } catch (err) {
-    console.error("VERCEL_HTTP_WEB_MOBILE_E2E_FAILED:", err);
-    app.exit(1);
-  } finally {
-    if (!webWin.isDestroyed()) webWin.destroy();
-    server.close();
-  }
-}
-
 const isVerificationMode =
   process.argv.includes("--verify-e2e") ||
   process.argv.includes("--verify-web-mobile");
 const gotLock = isVerificationMode ? true : app.requestSingleInstanceLock();
+
 if (!gotLock) {
   app.quit();
 } else {
@@ -643,8 +608,10 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     await initCoreEngine();
+
     if (process.argv.includes("--verify-web-mobile")) {
-      await runWebMobileVerification();
+      const { runWebMobileVerification } = require("./verifyRunner.cjs");
+      await runWebMobileVerification({ app, projectRoot: PROJECT_ROOT });
       return;
     }
 
@@ -655,7 +622,17 @@ if (!gotLock) {
     screen.on("display-removed", syncWorkAreaAndBounds);
 
     if (process.argv.includes("--verify-e2e")) {
-      await runE2EVerification();
+      const { runElectronE2E } = require("./verifyRunner.cjs");
+      await runElectronE2E({
+        app,
+        controlWindow,
+        petWindow,
+        petManager,
+        supabaseService,
+        applyAuthenticatedBundle,
+        clearUserRuntimeState,
+        getAuthState: () => authState,
+      });
     }
   });
 

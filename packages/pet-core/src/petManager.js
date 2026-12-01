@@ -53,7 +53,7 @@ export class PetManager {
     }
   }
 
-  addPet(speciesId = "mochi") {
+  addPet(speciesId = "mochi", overrides = null) {
     if (this.pets.size >= this.maxPets) {
       return { added: false, reason: "limit_reached", maxPets: this.maxPets };
     }
@@ -64,13 +64,20 @@ export class PetManager {
     this._speciesCounters.set(species.id, countForSpecies);
 
     const displayName =
-      countForSpecies === 1 ? species.name : `${species.name} #${countForSpecies}`;
-    const id = `pet_${this._idSeq}_${species.id}`;
+      overrides?.pet_name ||
+      (countForSpecies === 1 ? species.name : `${species.name} #${countForSpecies}`);
+    const id = overrides?.id || `pet_${this._idSeq}_${species.id}`;
+    if (this.pets.has(id)) {
+      return { added: false, reason: "already_loaded", pet: this.pets.get(id).toSnapshot() };
+    }
 
     const instance = new PetInstance({
       id,
+      dbId: overrides?.id || id,
       species,
       displayName,
+      personality: overrides?.personality || null,
+      settings: overrides?.settings || null,
       bounds: this.bounds,
       rng: this.rng,
     });
@@ -220,6 +227,41 @@ export class PetManager {
       .slice()
       .sort((a, b) => a.movement.y - b.movement.y)
       .map((p) => p.toRenderState());
+  }
+
+  restorePets(savedRecords = []) {
+    this.clearImmediate(false);
+    const restored = [];
+    for (const rec of savedRecords) {
+      const res = this.addPet(rec.species || "mochi", {
+        id: rec.id,
+        pet_name: rec.pet_name,
+        personality: rec.personality,
+        settings: rec.settings || rec.pet_settings,
+      });
+      if (res.added) {
+        restored.push(res.pet);
+      }
+    }
+    this._notify();
+    return restored;
+  }
+
+  updatePetSettings(id, settings) {
+    const pet = this.pets.get(id);
+    if (!pet) return null;
+    pet.applySettings(settings);
+    this._notify();
+    return pet.toSnapshot();
+  }
+
+  clearImmediate(notify = true) {
+    this.pets.clear();
+    this._speciesCounters.clear();
+    this._sparkEvents = [];
+    if (notify) {
+      this._notify();
+    }
   }
 
   dispose() {

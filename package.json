@@ -7,11 +7,16 @@
   "scripts": {
     "start": "node scripts/launch_electron.cjs",
     "build": "node scripts/build_web.mjs",
-    "test": "node --test packages/pet-core/tests/pet_core.test.mjs && python3 -m unittest discover -s backend/tests -v",
+    "test": "node --test packages/pet-core/tests/pet_core.test.mjs electron/tests/auth_supabase.test.cjs && python3 -m unittest discover -s backend/tests -v",
     "test:core": "node --test packages/pet-core/tests/pet_core.test.mjs",
+    "test:auth": "node --test electron/tests/auth_supabase.test.cjs",
     "test:backend": "python3 -m unittest discover -s backend/tests -v"
   },
   "devDependencies": {
     "electron": "^35.0.0"
+  },
+  "dependencies": {
+    "@supabase/server": "^1.10.0",
+    "@supabase/supabase-js": "^2.120.0"
   }
 }

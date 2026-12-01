@@ -10,6 +10,19 @@ function subscribe(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld("pixelPetAPI", {
+  // Authentication & User Account (main process keeps secrets & tokens isolated)
+  getAuthState: () => ipcRenderer.invoke("auth:get-state"),
+  register: (payload) => ipcRenderer.invoke("auth:register", payload),
+  login: (payload) => ipcRenderer.invoke("auth:login", payload),
+  resetPassword: (email) => ipcRenderer.invoke("auth:reset-password", email),
+  logout: () => ipcRenderer.invoke("auth:logout"),
+  updateProfile: (payload) => ipcRenderer.invoke("auth:update-profile", payload),
+  changePassword: (payload) => ipcRenderer.invoke("auth:change-password", payload),
+  updatePreferences: (payload) =>
+    ipcRenderer.invoke("auth:update-preferences", payload),
+  deleteAccount: (payload) => ipcRenderer.invoke("auth:delete-account", payload),
+  onAuthUpdate: (callback) => subscribe("auth:state-update", callback),
+
   // Control Panel & Multi-Pet Management
   getStatus: () => ipcRenderer.invoke("pet:get-roster"),
   getRosterState: () => ipcRenderer.invoke("pet:get-roster"),
@@ -18,6 +31,8 @@ contextBridge.exposeInMainWorld("pixelPetAPI", {
   removePet: (petId = null) => ipcRenderer.invoke("pet:remove", petId),
   removeAllPets: () => ipcRenderer.invoke("pet:remove-all"),
   togglePausePet: (petId) => ipcRenderer.invoke("pet:toggle-pause", petId),
+  updatePetSettings: (petId, settings) =>
+    ipcRenderer.invoke("pet:update-settings", { petId, settings }),
   onStatusUpdate: (callback) => subscribe("pet:roster-update", callback),
   onRosterUpdate: (callback) => subscribe("pet:roster-update", callback),
 

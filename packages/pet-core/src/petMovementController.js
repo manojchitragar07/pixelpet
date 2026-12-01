@@ -27,6 +27,7 @@ export class PetMovementController {
     this.targetX = this.x;
     this.targetY = this.y;
 
+    this.speedScale = 1;
     this.baseWalkSpeed = 74 * personality.speedMultiplier;
     this.baseRunSpeed = 138 * personality.speedMultiplier;
     this.exitSpeed = 175;
@@ -39,6 +40,13 @@ export class PetMovementController {
     this._exitFadeDuration = 0.28;
     this._popInElapsed = 0;
     this._popInDuration = 0.36;
+  }
+
+  setSpeedScale(scale = 1) {
+    const clamped = clamp(Number(scale) || 1, 0.4, 2.5);
+    this.speedScale = clamped;
+    this.baseWalkSpeed = 74 * this.personality.speedMultiplier * clamped;
+    this.baseRunSpeed = 138 * this.personality.speedMultiplier * clamped;
   }
 
   setBounds({ minX, maxX, minY, maxY }) {
