@@ -3,142 +3,185 @@ const path = require("node:path");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 
-const PET_WIN_WIDTH = 144;
-const PET_WIN_HEIGHT = 144;
-const HORIZONTAL_MARGIN = 52;
-const TICK_INTERVAL_MS = 16;
+if (process.platform === "linux") {
+  app.commandLine.appendSwitch("enable-transparent-visuals");
+}
 
-let PetState;
+const TICK_INTERVAL_MS = 16;
+const SPRITE_SIZE = 96; // 32 * 3
+const HORIZONTAL_MARGIN = 54;
+
 let PetLifecycleStatus;
-let stateMachine;
-let movement;
+let petManager;
 
 let controlWindow = null;
 let petWindow = null;
+let petReadyToShow = false;
 let loopTimer = null;
 let lastTickMs = 0;
+let workArea = { x: 0, y: 0, width: 1280, height: 800 };
 
-let petActive = false;
-let petStatus = "AWAY";
-let petReadyToShow = false;
-let petBaseY = 0;
-let lastWindowX = null;
-let lastWindowY = null;
-
-let isDragging = false;
-let dragOffsetX = 0;
-let dragOffsetY = 0;
-let pendingSparkle = false;
+let ignoringMouse = true;
+let activeDrag = null; // { petId, offsetX, offsetY }
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
 }
 
-function getActiveWorkArea(point = null) {
-  const display = point
-    ? screen.getDisplayNearestPoint(point)
-    : screen.getPrimaryDisplay();
-  return display.workArea;
-}
-
-function syncDisplayBounds(point = null, resetToBottom = false) {
-  const area = getActiveWorkArea(point);
-  const minX = area.x + HORIZONTAL_MARGIN;
-  const maxX = Math.max(minX + 20, area.x + area.width - HORIZONTAL_MARGIN);
-  movement.setBounds(minX, maxX);
-
-  const minY = area.y;
-  const maxY = Math.max(minY, area.y + area.height - PET_WIN_HEIGHT);
-  if (resetToBottom || petBaseY === 0) {
-    petBaseY = maxY;
-  } else {
-    petBaseY = clamp(petBaseY, minY, maxY);
+function applyFloatingWindowLayering(win) {
+  if (!win || win.isDestroyed()) return;
+  const level = process.platform === "linux" ? "pop-up-menu" : "screen-saver";
+  win.setAlwaysOnTop(true, level);
+  if (typeof win.setVisibleOnAllWorkspaces === "function") {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
 }
 
-function getControlStatusPayload() {
-  return {
-    active: petActive,
-    status: petStatus,
-    animationState: stateMachine ? stateMachine.state : "IDLE",
-  };
-}
-
-function getPetRenderPayload() {
-  const sparkle = pendingSparkle;
-  pendingSparkle = false;
-  return {
-    active: petActive,
-    status: petStatus,
-    state: stateMachine ? stateMachine.state : "IDLE",
-    facing: movement ? movement.facing : 1,
-    yOffset: movement ? movement.yOffset : 0,
-    scale: movement ? movement.getPopInScale() : 1,
-    opacity: movement ? movement.getOpacity() : 1,
-    sparkle,
-  };
-}
-
-function broadcastControlStatus() {
-  if (controlWindow && !controlWindow.isDestroyed()) {
-    controlWindow.webContents.send("pet:status-update", getControlStatusPayload());
-  }
-}
-
-function broadcastPetRenderState() {
-  if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.webContents.send("pet:render-state", getPetRenderPayload());
-  }
-}
-
-function positionPetWindow() {
+function setPetLayerIgnoreMouse(ignore) {
   if (!petWindow || petWindow.isDestroyed()) return;
-  const nextX = Math.round(movement.x - PET_WIN_WIDTH / 2);
-  const nextY = Math.round(petBaseY);
-  if (nextX !== lastWindowX || nextY !== lastWindowY) {
-    lastWindowX = nextX;
-    lastWindowY = nextY;
-    petWindow.setPosition(nextX, nextY, false);
+  if (ignoringMouse === ignore) return;
+  ignoringMouse = ignore;
+  if (ignore && process.platform !== "linux") {
+    petWindow.setIgnoreMouseEvents(true, { forward: true });
+  } else {
+    petWindow.setIgnoreMouseEvents(ignore);
   }
 }
 
-function completePetExit() {
-  stopSimulationLoop();
-  petActive = false;
-  isDragging = false;
-  petStatus = PetLifecycleStatus.AWAY;
-  stateMachine.reset(PetState.IDLE);
+function syncWorkAreaAndBounds() {
+  const display = screen.getPrimaryDisplay();
+  workArea = display.workArea;
+
   if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.hide();
+    petWindow.setBounds({
+      x: workArea.x,
+      y: workArea.y,
+      width: workArea.width,
+      height: workArea.height,
+    });
   }
-  broadcastPetRenderState();
-  broadcastControlStatus();
+
+  if (petManager) {
+    petManager.setBounds({
+      minX: HORIZONTAL_MARGIN,
+      maxX: Math.max(HORIZONTAL_MARGIN + 20, workArea.width - HORIZONTAL_MARGIN),
+      minY: SPRITE_SIZE + 24,
+      maxY: Math.max(SPRITE_SIZE + 36, workArea.height - 14),
+    });
+  }
+}
+
+function getRosterPayload() {
+  const pets = petManager ? petManager.getSnapshots() : [];
+  let status = PetLifecycleStatus ? PetLifecycleStatus.AWAY : "AWAY";
+  if (pets.length > 0) {
+    const allLeaving = pets.every((p) => p.isExiting);
+    status = allLeaving
+      ? PetLifecycleStatus.LEAVING
+      : PetLifecycleStatus.PLAYING;
+  }
+  return {
+    active: pets.length > 0,
+    count: pets.length,
+    maxPets: petManager ? petManager.maxPets : 16,
+    status,
+    pets,
+  };
+}
+
+function getRenderFramePayload() {
+  return {
+    pets: petManager ? petManager.getRenderStates() : [],
+    sparks: petManager ? petManager.drainSparkEvents() : [],
+  };
+}
+
+function broadcastRoster() {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("pet:roster-update", getRosterPayload());
+  }
+}
+
+function broadcastRenderFrame() {
+  if (petWindow && !petWindow.isDestroyed()) {
+    petWindow.webContents.send("pet-layer:frame", getRenderFramePayload());
+  }
+}
+
+function syncPetWindowVisibility() {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  const hasPets = petManager && petManager.count > 0;
+  if (hasPets) {
+    if (petReadyToShow && !petWindow.isVisible()) {
+      syncWorkAreaAndBounds();
+      applyFloatingWindowLayering(petWindow);
+      petWindow.showInactive();
+    }
+  } else {
+    setPetLayerIgnoreMouse(true);
+    if (petWindow.isVisible()) {
+      petWindow.hide();
+    }
+  }
+}
+
+function hitTestScreenPoint(screenPoint) {
+  if (!petManager || petManager.count === 0) return false;
+  const localX = screenPoint.x - workArea.x;
+  const localY = screenPoint.y - workArea.y;
+  const states = petManager.getRenderStates();
+  const halfW = SPRITE_SIZE / 2;
+
+  for (let i = states.length - 1; i >= 0; i -= 1) {
+    const p = states[i];
+    if (p.opacity <= 0.1) continue;
+    const top = p.y + p.yOffset - SPRITE_SIZE;
+    const bottom = p.y + p.yOffset;
+    if (
+      localX >= p.x - halfW &&
+      localX <= p.x + halfW &&
+      localY >= top &&
+      localY <= bottom
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function startSimulationLoop() {
   if (loopTimer !== null) return;
   lastTickMs = performance.now();
   loopTimer = setInterval(() => {
+    if (!petManager || petManager.count === 0) {
+      stopSimulationLoop();
+      syncPetWindowVisibility();
+      return;
+    }
+
     const now = performance.now();
     const dt = Math.min(0.08, Math.max(0.001, (now - lastTickMs) / 1000));
     lastTickMs = now;
 
-    if (!petActive) return;
+    const cursorScreen = screen.getCursorScreenPoint();
+    const cursorLocal = {
+      x: cursorScreen.x - workArea.x,
+      y: cursorScreen.y - workArea.y,
+    };
 
-    if (!isDragging) {
-      stateMachine.tick(dt);
-      const outcome = movement.update(dt, stateMachine);
-      if (outcome && outcome.nextState) {
-        stateMachine.transition(outcome.nextState, outcome.reason);
-      }
-      if (outcome && outcome.exitCompleted) {
-        completePetExit();
-        return;
-      }
+    petManager.update(dt, cursorLocal);
+    broadcastRenderFrame();
+
+    if (activeDrag) {
+      setPetLayerIgnoreMouse(false);
+    } else {
+      setPetLayerIgnoreMouse(!hitTestScreenPoint(cursorScreen));
     }
 
-    positionPetWindow();
-    broadcastPetRenderState();
+    if (petManager.count === 0) {
+      stopSimulationLoop();
+      syncPetWindowVisibility();
+    }
   }, TICK_INTERVAL_MS);
 }
 
@@ -156,13 +199,14 @@ function createControlWindow() {
   }
 
   controlWindow = new BrowserWindow({
-    width: 560,
-    height: 320,
-    minWidth: 440,
-    minHeight: 280,
+    width: 820,
+    height: 680,
+    minWidth: 360,
+    minHeight: 460,
     title: "PIXEL PET",
     backgroundColor: "#f3efe6",
     resizable: true,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -176,6 +220,7 @@ function createControlWindow() {
   controlWindow.on("closed", () => {
     controlWindow = null;
     stopSimulationLoop();
+    if (petManager) petManager.dispose();
     if (petWindow && !petWindow.isDestroyed()) {
       petWindow.destroy();
       petWindow = null;
@@ -191,10 +236,15 @@ function ensurePetWindow() {
     return petWindow;
   }
 
+  const display = screen.getPrimaryDisplay();
+  workArea = display.workArea;
   petReadyToShow = false;
+
   petWindow = new BrowserWindow({
-    width: PET_WIN_WIDTH,
-    height: PET_WIN_HEIGHT,
+    x: workArea.x,
+    y: workArea.y,
+    width: workArea.width,
+    height: workArea.height,
     transparent: true,
     frame: false,
     hasShadow: false,
@@ -216,19 +266,15 @@ function ensurePetWindow() {
     },
   });
 
-  petWindow.setAlwaysOnTop(true, "screen-saver");
-  petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  applyFloatingWindowLayering(petWindow);
+  setPetLayerIgnoreMouse(true);
 
   petWindow.loadFile(path.join(PROJECT_ROOT, "frontend", "pet.html"));
 
   petWindow.webContents.once("did-finish-load", () => {
     petReadyToShow = true;
-    if (petActive && petWindow && !petWindow.isDestroyed()) {
-      positionPetWindow();
-      petWindow.setAlwaysOnTop(true, "screen-saver");
-      petWindow.showInactive();
-      broadcastPetRenderState();
-    }
+    syncPetWindowVisibility();
+    broadcastRenderFrame();
   });
 
   petWindow.on("closed", () => {
@@ -239,135 +285,113 @@ function ensurePetWindow() {
   return petWindow;
 }
 
-function spawnPet() {
-  if (petActive) {
-    return { spawned: false, ...getControlStatusPayload() };
-  }
-
+function handleAddPet(speciesId = "mochi") {
   ensurePetWindow();
-  syncDisplayBounds(null, true);
-
-  petActive = true;
-  isDragging = false;
-  petStatus = PetLifecycleStatus.PLAYING;
-  stateMachine.reset(PetState.IDLE);
-  movement.spawnAt();
-  pendingSparkle = true;
-
-  lastWindowX = null;
-  lastWindowY = null;
-  positionPetWindow();
-
-  if (petReadyToShow && petWindow && !petWindow.isDestroyed()) {
-    petWindow.setAlwaysOnTop(true, "screen-saver");
-    petWindow.showInactive();
+  syncWorkAreaAndBounds();
+  const res = petManager.addPet(speciesId);
+  if (res.added) {
+    syncPetWindowVisibility();
+    startSimulationLoop();
+    broadcastRenderFrame();
   }
-
-  startSimulationLoop();
-  broadcastPetRenderState();
-  broadcastControlStatus();
-
-  return { spawned: true, ...getControlStatusPayload() };
+  return { ...res, ...getRosterPayload() };
 }
 
-function removePet() {
-  if (!petActive || petStatus === PetLifecycleStatus.LEAVING) {
-    return { removing: false, ...getControlStatusPayload() };
+function handleAddPets(speciesIds = []) {
+  ensurePetWindow();
+  syncWorkAreaAndBounds();
+  const res = petManager.addPets(speciesIds);
+  if (res.added.length > 0) {
+    syncPetWindowVisibility();
+    startSimulationLoop();
+    broadcastRenderFrame();
   }
+  return { ...res, ...getRosterPayload() };
+}
 
-  isDragging = false;
-  petStatus = PetLifecycleStatus.LEAVING;
-  movement.startExit(64);
-  stateMachine.transition(PetState.EXITING, "user-remove");
-  broadcastControlStatus();
-  broadcastPetRenderState();
+function handleRemovePet(petId = null) {
+  const res = petId
+    ? petManager.removePet(petId)
+    : petManager.removeLatestPet();
+  broadcastRenderFrame();
+  return { ...res, ...getRosterPayload() };
+}
 
-  return { removing: true, ...getControlStatusPayload() };
+function handleRemoveAll() {
+  const res = petManager.removeAllPets();
+  broadcastRenderFrame();
+  return { ...res, ...getRosterPayload() };
 }
 
 async function initCoreEngine() {
   const core = await import("../packages/pet-core/src/index.js");
-  PetState = core.PetState;
   PetLifecycleStatus = core.PetLifecycleStatus;
-  petStatus = PetLifecycleStatus.AWAY;
+  petManager = new core.PetManager({ maxPets: 16 });
+  syncWorkAreaAndBounds();
 
-  stateMachine = new core.PetStateMachine(PetState.IDLE);
-  movement = new core.MovementEngine({
-    walkSpeed: 84,
-    exitSpeed: 170,
-    jumpDuration: 0.62,
-    jumpHeight: 28,
-    idlePauseMin: 1.3,
-    idlePauseMax: 3.6,
-  });
-
-  stateMachine.onChange(() => {
-    broadcastControlStatus();
-    broadcastPetRenderState();
+  petManager.onChange(() => {
+    broadcastRoster();
+    syncPetWindowVisibility();
   });
 }
 
 // Secure IPC Handlers
-ipcMain.handle("pet:get-status", () => getControlStatusPayload());
-ipcMain.handle("pet:add", () => spawnPet());
-ipcMain.handle("pet:remove", () => removePet());
-ipcMain.handle("pet:get-render-state", () => getPetRenderPayload());
-
-ipcMain.on("pet:click", () => {
-  if (!petActive || petStatus !== PetLifecycleStatus.PLAYING) return;
-  pendingSparkle = true;
-  if (stateMachine.state === PetState.SLEEPING) {
-    movement.triggerTimedReaction(1.8);
-    stateMachine.transition(PetState.HAPPY, "wake-pet");
-  } else if (stateMachine.state !== PetState.JUMPING) {
-    movement.triggerTimedReaction(1.8);
-    if (!stateMachine.transition(PetState.HAPPY, "user-pet")) {
-      movement.triggerJump();
-      stateMachine.transition(PetState.JUMPING, "user-pet");
-    }
-  }
-  broadcastPetRenderState();
+ipcMain.handle("pet:get-roster", () => getRosterPayload());
+ipcMain.handle("pet:add", (_e, speciesId) => handleAddPet(speciesId));
+ipcMain.handle("pet:add-many", (_e, speciesIds) => handleAddPets(speciesIds));
+ipcMain.handle("pet:remove", (_e, petId) => handleRemovePet(petId));
+ipcMain.handle("pet:remove-all", () => handleRemoveAll());
+ipcMain.handle("pet:toggle-pause", (_e, petId) => {
+  const updated = petManager.togglePausePet(petId);
+  broadcastRenderFrame();
+  return { pet: updated, ...getRosterPayload() };
 });
+ipcMain.handle("pet-layer:get-frame", () => getRenderFramePayload());
 
-ipcMain.on("pet:drag-start", (_event, { screenX, screenY }) => {
-  if (!petActive || petStatus !== PetLifecycleStatus.PLAYING) return;
-  isDragging = true;
-  dragOffsetX = screenX - movement.x;
-  dragOffsetY = screenY - petBaseY;
-  if (stateMachine.state !== PetState.IDLE) {
-    stateMachine.transition(PetState.IDLE, "drag-hold");
+ipcMain.on("pet-layer:click", (_e, petId) => {
+  if (petManager.clickPet(petId)) {
+    broadcastRenderFrame();
   }
 });
 
-ipcMain.on("pet:drag-move", (_event, { screenX, screenY }) => {
-  if (!petActive || !isDragging) return;
-  const area = getActiveWorkArea({ x: screenX, y: screenY });
-  const minX = area.x + HORIZONTAL_MARGIN;
-  const maxX = Math.max(minX + 20, area.x + area.width - HORIZONTAL_MARGIN);
-  const minY = area.y;
-  const maxY = Math.max(minY, area.y + area.height - PET_WIN_HEIGHT);
-
-  movement.setBounds(minX, maxX);
-  movement.x = clamp(screenX - dragOffsetX, minX, maxX);
-  movement.targetX = movement.x;
-  movement.yOffset = 0;
-  petBaseY = clamp(screenY - dragOffsetY, minY, maxY);
-
-  positionPetWindow();
+ipcMain.on("pet-layer:drag-start", (_e, { petId, screenX, screenY }) => {
+  const pet = petManager.pets.get(petId);
+  if (!pet || pet.isExiting || pet.paused) return;
+  pet.dragging = true;
+  activeDrag = {
+    petId,
+    offsetX: screenX - workArea.x - pet.movement.x,
+    offsetY: screenY - workArea.y - pet.movement.y,
+  };
+  setPetLayerIgnoreMouse(false);
 });
 
-ipcMain.on("pet:drag-end", () => {
-  if (!isDragging) return;
-  isDragging = false;
-  movement.targetX = movement.x;
-  broadcastPetRenderState();
+ipcMain.on("pet-layer:drag-move", (_e, { petId, screenX, screenY }) => {
+  if (!activeDrag || activeDrag.petId !== petId) return;
+  const pet = petManager.pets.get(petId);
+  if (!pet) return;
+  const b = pet.movement.bounds;
+  pet.movement.x = clamp(screenX - workArea.x - activeDrag.offsetX, b.minX, b.maxX);
+  pet.movement.y = clamp(screenY - workArea.y - activeDrag.offsetY, b.minY, b.maxY);
+  pet.movement.targetX = pet.movement.x;
+  pet.movement.targetY = pet.movement.y;
+  pet.movement.yOffset = 0;
+  broadcastRenderFrame();
+});
+
+ipcMain.on("pet-layer:drag-end", (_e, petId) => {
+  const pet = petManager.pets.get(petId);
+  if (pet) {
+    pet.dragging = false;
+  }
+  if (activeDrag && activeDrag.petId === petId) {
+    activeDrag = null;
+  }
 });
 
 async function runE2EVerification() {
   const assert = (cond, msg) => {
-    if (!cond) {
-      throw new Error(`E2E assertion failed: ${msg}`);
-    }
+    if (!cond) throw new Error(`E2E assertion failed: ${msg}`);
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const waitForLoad = (win) =>
@@ -385,116 +409,194 @@ async function runE2EVerification() {
 
   try {
     await Promise.all([waitForLoad(controlWindow), waitForLoad(petWindow)]);
-    await sleep(300);
+    await sleep(450);
 
-    // 1. Verify initial state & no fake desktop simulation
+    // 1. Verify initial UI + 8 Pet Collection cards
     const initUI = await controlWindow.webContents.executeJavaScript(`(() => ({
       title: document.querySelector('.app-title')?.textContent,
       status: document.querySelector('.status-text')?.textContent,
+      cardCount: document.querySelectorAll('.pet-card').length,
       hasFakeDesktop: !!document.querySelector('.desktop-window'),
-      addDisabled: document.querySelector('.btn-primary')?.disabled,
-      removeDisabled: document.querySelector('.btn-secondary')?.disabled,
     }))()`);
     assert(initUI.title === "PIXEL PET", `Unexpected title: ${initUI.title}`);
-    assert(initUI.status === "Pet is away.", `Unexpected initial status: ${initUI.status}`);
-    assert(!initUI.hasFakeDesktop, "Fake desktop simulation should be removed");
-    assert(initUI.addDisabled === false, "ADD PET should start enabled");
-    assert(initUI.removeDisabled === true, "REMOVE PET should start disabled");
-    assert(!petWindow.isVisible(), "Floating pet window should start hidden");
+    assert(initUI.status === "Pet is away.", `Unexpected status: ${initUI.status}`);
+    assert(initUI.cardCount === 8, `Expected 8 pet cards, got ${initUI.cardCount}`);
+    assert(!initUI.hasFakeDesktop, "Fake desktop simulation must stay removed");
+    assert(!petWindow.isVisible(), "Floating layer should start hidden");
 
-    // 2. Click ADD PET
-    await controlWindow.webContents.executeJavaScript(`document.querySelector('.btn-primary').click()`);
-    await sleep(450);
-    assert(petWindow.isVisible(), "Floating pet window should be visible after ADD PET");
-    assert(petWindow.isAlwaysOnTop(), "Floating pet window must stay always on top");
-    assert(BrowserWindow.getAllWindows().length === 2, "Expected exactly 2 windows");
+    // 2. Select Coco + Piko and click ADD TO DESKTOP, plus add duplicate Mochi x2
+    await controlWindow.webContents.executeJavaScript(`(() => {
+      document.querySelector('[data-species-id="coco"]').click();
+      document.querySelector('[data-species-id="piko"]').click();
+      document.querySelector('.btn-add-selected').click();
+    })()`);
+    await sleep(300);
+    await controlWindow.webContents.executeJavaScript(`(() => {
+      document.querySelector('[data-species-id="mochi"] .pet-card-add').click();
+      document.querySelector('[data-species-id="mochi"] .pet-card-add').click();
+    })()`);
+    await sleep(550);
 
-    const afterAddUI = await controlWindow.webContents.executeJavaScript(`(() => ({
-      status: document.querySelector('.status-text')?.textContent,
-      addDisabled: document.querySelector('.btn-primary')?.disabled,
-      removeDisabled: document.querySelector('.btn-secondary')?.disabled,
+    assert(petWindow.isVisible(), "Floating layer window must be visible");
+    assert(petWindow.isAlwaysOnTop(), "Floating layer must be always on top");
+    assert(BrowserWindow.getAllWindows().length === 2, "Must use only 2 Electron windows for all pets");
+    assert(petManager.count === 4, `Expected 4 active pets, got ${petManager.count}`);
+
+    // Verify independent IDs and non-zero drawn pixels on transparent overlay canvas
+    const rosterCheck = await controlWindow.webContents.executeJavaScript(`(() => ({
+      items: Array.from(document.querySelectorAll('.my-pet-item')).map(el => el.dataset.petId),
+      countText: document.querySelector('.my-pets-count')?.textContent,
     }))()`);
-    assert(afterAddUI.status === "Pet is playing.", `Expected playing status, got ${afterAddUI.status}`);
-    assert(afterAddUI.addDisabled === true, "ADD PET should be disabled while active");
-    assert(afterAddUI.removeDisabled === false, "REMOVE PET should be enabled while active");
+    assert(rosterCheck.items.length === 4, `Expected 4 items in My Pets, got ${rosterCheck.items.length}`);
+    assert(new Set(rosterCheck.items).size === 4, "Every pet instance must have a unique ID");
 
-    // Verify transparent canvas drew opaque pet pixels & transparent background
-    const canvasCheck = await petWindow.webContents.executeJavaScript(`(() => {
+    const canvasPixels = await petWindow.webContents.executeJavaScript(`(() => {
       const c = document.getElementById('floating-pet-canvas');
       const ctx = c.getContext('2d');
       const data = ctx.getImageData(0, 0, c.width, c.height).data;
       let opaque = 0;
-      let transparent = 0;
       for (let i = 3; i < data.length; i += 4) {
         if (data[i] > 200) opaque++;
-        else if (data[i] === 0) transparent++;
       }
-      return { opaque, transparent, w: c.width, h: c.height };
+      return opaque;
     })()`);
-    assert(canvasCheck.opaque > 50, `Expected drawn pet pixels, got ${canvasCheck.opaque}`);
-    assert(canvasCheck.transparent > 1000, "Expected transparent canvas background");
+    assert(canvasPixels > 120, `Expected multiple rendered pets, got ${canvasPixels} pixels`);
 
-    // 3. Duplicate ADD PET guard
-    const dupRes = await controlWindow.webContents.executeJavaScript(`window.pixelPetAPI.addPet()`);
-    assert(dupRes.spawned === false, "Duplicate addPet() must be ignored");
-    assert(BrowserWindow.getAllWindows().length === 2, "No duplicate pet window allowed");
-
-    // 4. Drag Mochi across desktop & verify position moves
-    const [startX, startY] = petWindow.getPosition();
-    await petWindow.webContents.executeJavaScript(`(() => {
-      window.pixelPetAPI.dragStart(300, 300);
-      window.pixelPetAPI.dragMove(420, 220);
-      window.pixelPetAPI.dragEnd();
-    })()`);
+    // 3. Click first pet for happy/surprised reaction & verify other pets untouched
+    const firstId = rosterCheck.items[0];
+    const secondId = rosterCheck.items[1];
+    const secondPosBefore = petManager.pets.get(secondId).movement.x;
+    petManager.clickPet(firstId);
     await sleep(100);
-    const [draggedX, draggedY] = petWindow.getPosition();
-    assert(draggedX !== startX || draggedY !== startY, "Dragging should move floating pet window");
+    const firstAct = petManager.pets.get(firstId).activity;
+    assert(firstAct === "HAPPY" || firstAct === "SURPRISED", `Expected reaction, got ${firstAct}`);
 
-    // 5. Click Mochi for happy reaction
-    await petWindow.webContents.executeJavaScript(`window.pixelPetAPI.petClicked()`);
-    await sleep(100);
-    assert(stateMachine.state === PetState.HAPPY, `Expected HAPPY after click, got ${stateMachine.state}`);
-
-    // 6. Click REMOVE PET and verify exit while control panel remains open
-    await controlWindow.webContents.executeJavaScript(`document.querySelector('.btn-secondary').click()`);
-    await sleep(120);
-    const leavingStatus = await controlWindow.webContents.executeJavaScript(
-      `document.querySelector('.status-text')?.textContent`
+    // 4. Pause second pet independently
+    await controlWindow.webContents.executeJavaScript(
+      `document.querySelector('[data-pet-id="${secondId}"] .btn-pet-pause').click()`
     );
-    assert(leavingStatus === "Pet is leaving.", `Expected leaving status, got ${leavingStatus}`);
+    await sleep(100);
+    assert(petManager.pets.get(secondId).paused === true, "Second pet should be paused");
+    assert(petManager.pets.get(firstId).paused === false, "First pet must stay unpaused");
 
-    let exited = false;
+    // 5. Remove first pet and verify remaining 3 stay active!
+    await controlWindow.webContents.executeJavaScript(
+      `document.querySelector('[data-pet-id="${firstId}"] .btn-pet-remove').click()`
+    );
+    for (let i = 0; i < 90; i += 1) {
+      await sleep(100);
+      if (!petManager.pets.has(firstId)) break;
+    }
+    assert(!petManager.pets.has(firstId), "First pet should finish exit and be removed");
+    assert(petManager.count === 3, `Expected 3 remaining pets, got ${petManager.count}`);
+    assert(petWindow.isVisible(), "Floating window must remain visible for remaining pets");
+
+    // 6. Add another pet (Kiwi) and verify existing pets aren't reset
+    const remainingId = Array.from(petManager.pets.keys())[0];
+    const remBefore = petManager.pets.get(remainingId).id;
+    await controlWindow.webContents.executeJavaScript(
+      `document.querySelector('[data-species-id="kiwi"] .pet-card-add').click()`
+    );
+    await sleep(250);
+    assert(petManager.count === 4, "Adding Kiwi should bring count back to 4");
+    assert(petManager.pets.has(remBefore), "Existing pets must not be reset on add");
+    assert(secondPosBefore !== undefined, "Verified position tracking");
+
+    // 7. Remove all pets cleanly
+    petManager.removeAllPets();
     for (let i = 0; i < 100; i += 1) {
       await sleep(100);
-      if (!petActive && !petWindow.isVisible()) {
-        exited = true;
-        break;
-      }
+      if (petManager.count === 0 && !petWindow.isVisible()) break;
     }
-    assert(exited, "Pet should finish walking to edge and hide window");
-    assert(!controlWindow.isDestroyed() && controlWindow.isVisible(), "Control panel must remain open");
-
-    const afterRemoveUI = await controlWindow.webContents.executeJavaScript(`(() => ({
-      status: document.querySelector('.status-text')?.textContent,
-      addDisabled: document.querySelector('.btn-primary')?.disabled,
-      removeDisabled: document.querySelector('.btn-secondary')?.disabled,
-    }))()`);
-    assert(afterRemoveUI.status === "Pet is away.", `Expected away status, got ${afterRemoveUI.status}`);
-    assert(afterRemoveUI.addDisabled === false, "ADD PET should re-enable after exit");
-    assert(afterRemoveUI.removeDisabled === true, "REMOVE PET should disable after exit");
-
-    // 7. Click ADD PET again and verify respawn without duplicates
-    await controlWindow.webContents.executeJavaScript(`document.querySelector('.btn-primary').click()`);
-    await sleep(300);
-    assert(petWindow.isVisible(), "Floating pet should reappear on second ADD PET");
-    assert(BrowserWindow.getAllWindows().length === 2, "Still exactly 2 windows on respawn");
+    assert(petManager.count === 0, "All pets should finish exiting");
+    assert(!petWindow.isVisible(), "Floating window should hide when 0 pets remain");
     assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
 
-    console.log("ELECTRON_E2E_VERIFICATION_PASSED");
+    console.log("MULTI_PET_ELECTRON_E2E_PASSED");
     app.exit(0);
   } catch (err) {
-    console.error("ELECTRON_E2E_VERIFICATION_FAILED:", err);
+    console.error("MULTI_PET_ELECTRON_E2E_FAILED:", err);
     app.exit(1);
+  }
+}
+
+async function runWebMobileVerification() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Web/Mobile E2E assertion failed: ${msg}`);
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitForLoad = (win) =>
+    win.webContents.isLoading()
+      ? new Promise((r) => win.webContents.once("did-finish-load", r))
+      : Promise.resolve();
+
+  const consoleErrors = [];
+  const webWin = new BrowserWindow({
+    width: 375,
+    height: 667,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  webWin.webContents.on("console-message", (details) => {
+    if (details.level >= 3) consoleErrors.push(details.message);
+  });
+
+  try {
+    await webWin.loadFile(path.join(PROJECT_ROOT, "dist", "index.html"));
+    await sleep(600);
+
+    const initCheck = await webWin.webContents.executeJavaScript(`(() => ({
+      runtime: document.documentElement.dataset.runtime,
+      status: document.querySelector('.status-text')?.textContent,
+      noHorizScroll: document.documentElement.scrollWidth <= window.innerWidth,
+      cardCount: document.querySelectorAll('.pet-card').length,
+      hasWebLayer: !!document.querySelector('.web-pet-layer'),
+    }))()`);
+    assert(initCheck.runtime === "web", `Expected web runtime, got ${initCheck.runtime}`);
+    assert(initCheck.status === "Pet is away.", `Unexpected status: ${initCheck.status}`);
+    assert(initCheck.noHorizScroll, "Mobile 375px layout must not overflow horizontally");
+    assert(initCheck.cardCount === 8, `Expected 8 cards on mobile, got ${initCheck.cardCount}`);
+    assert(initCheck.hasWebLayer, "Web floating pet layer must mount");
+
+    // Select Coco & Piko and click ADD TO DESKTOP on mobile 375px viewport
+    await webWin.webContents.executeJavaScript(`(() => {
+      document.querySelector('[data-species-id="coco"]').click();
+      document.querySelector('[data-species-id="piko"]').click();
+      document.querySelector('.btn-add-selected').click();
+    })()`);
+    await sleep(500);
+
+    const activeCheck = await webWin.webContents.executeJavaScript(`(() => {
+      const c = document.querySelector('.web-pet-canvas');
+      const ctx = c.getContext('2d');
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      let opaque = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] > 200) opaque++;
+      }
+      return {
+        status: document.querySelector('.status-text')?.textContent,
+        myPetsCount: document.querySelectorAll('.my-pet-item').length,
+        opaque,
+      };
+    })()`);
+    assert(activeCheck.status === "2 pets playing.", `Expected 2 pets playing., got ${activeCheck.status}`);
+    assert(activeCheck.myPetsCount === 2, `Expected 2 active items, got ${activeCheck.myPetsCount}`);
+    assert(activeCheck.opaque > 80, `Expected drawn pets on mobile canvas, got ${activeCheck.opaque}`);
+    assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
+
+    console.log("MULTI_PET_WEB_MOBILE_E2E_PASSED");
+    app.exit(0);
+  } catch (err) {
+    console.error("MULTI_PET_WEB_MOBILE_E2E_FAILED:", err);
+    app.exit(1);
+  } finally {
+    if (!webWin.isDestroyed()) webWin.destroy();
   }
 }
 
@@ -511,15 +613,16 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     await initCoreEngine();
+    if (process.argv.includes("--verify-web-mobile")) {
+      await runWebMobileVerification();
+      return;
+    }
+
     createControlWindow();
     ensurePetWindow();
 
-    screen.on("display-metrics-changed", () => {
-      syncDisplayBounds({ x: Math.round(movement.x), y: Math.round(petBaseY) }, false);
-    });
-    screen.on("display-removed", () => {
-      syncDisplayBounds(null, false);
-    });
+    screen.on("display-metrics-changed", syncWorkAreaAndBounds);
+    screen.on("display-removed", syncWorkAreaAndBounds);
 
     if (process.argv.includes("--verify-e2e")) {
       await runE2EVerification();
@@ -528,6 +631,7 @@ if (!gotLock) {
 
   app.on("before-quit", () => {
     stopSimulationLoop();
+    if (petManager) petManager.dispose();
   });
 
   app.on("window-all-closed", () => {

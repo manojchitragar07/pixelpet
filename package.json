@@ -1,11 +1,12 @@
 {
   "name": "pixel-pet",
   "version": "1.0.0",
-  "description": "PIXEL PET - Virtual macOS Desktop Companion",
+  "description": "PIXEL PET - Cross-platform Desktop (macOS, Windows, Linux) & Mobile/Web Companion",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "node scripts/launch_electron.cjs",
+    "build": "node scripts/build_web.mjs",
     "test": "node --test packages/pet-core/tests/pet_core.test.mjs && python3 -m unittest discover -s backend/tests -v",
     "test:core": "node --test packages/pet-core/tests/pet_core.test.mjs",
     "test:backend": "python3 -m unittest discover -s backend/tests -v"

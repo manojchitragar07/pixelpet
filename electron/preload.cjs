@@ -10,19 +10,24 @@ function subscribe(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld("pixelPetAPI", {
-  // Control Panel actions
-  getStatus: () => ipcRenderer.invoke("pet:get-status"),
-  addPet: () => ipcRenderer.invoke("pet:add"),
-  removePet: () => ipcRenderer.invoke("pet:remove"),
-  onStatusUpdate: (callback) => subscribe("pet:status-update", callback),
+  // Control Panel & Multi-Pet Management
+  getStatus: () => ipcRenderer.invoke("pet:get-roster"),
+  getRosterState: () => ipcRenderer.invoke("pet:get-roster"),
+  addPet: (speciesId = "mochi") => ipcRenderer.invoke("pet:add", speciesId),
+  addPets: (speciesIds) => ipcRenderer.invoke("pet:add-many", speciesIds),
+  removePet: (petId = null) => ipcRenderer.invoke("pet:remove", petId),
+  removeAllPets: () => ipcRenderer.invoke("pet:remove-all"),
+  togglePausePet: (petId) => ipcRenderer.invoke("pet:toggle-pause", petId),
+  onStatusUpdate: (callback) => subscribe("pet:roster-update", callback),
+  onRosterUpdate: (callback) => subscribe("pet:roster-update", callback),
 
-  // Floating Pet window actions
-  getPetState: () => ipcRenderer.invoke("pet:get-render-state"),
-  onPetState: (callback) => subscribe("pet:render-state", callback),
-  petClicked: () => ipcRenderer.send("pet:click"),
-  dragStart: (screenX, screenY) =>
-    ipcRenderer.send("pet:drag-start", { screenX, screenY }),
-  dragMove: (screenX, screenY) =>
-    ipcRenderer.send("pet:drag-move", { screenX, screenY }),
-  dragEnd: () => ipcRenderer.send("pet:drag-end"),
+  // Transparent Multi-Pet Desktop Layer
+  getRenderFrame: () => ipcRenderer.invoke("pet-layer:get-frame"),
+  onRenderFrame: (callback) => subscribe("pet-layer:frame", callback),
+  petClicked: (petId) => ipcRenderer.send("pet-layer:click", petId),
+  dragStart: (petId, screenX, screenY) =>
+    ipcRenderer.send("pet-layer:drag-start", { petId, screenX, screenY }),
+  dragMove: (petId, screenX, screenY) =>
+    ipcRenderer.send("pet-layer:drag-move", { petId, screenX, screenY }),
+  dragEnd: (petId) => ipcRenderer.send("pet-layer:drag-end", petId),
 });

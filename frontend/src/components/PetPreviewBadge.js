@@ -23,11 +23,11 @@ export class PetPreviewBadge {
 
     this.nameEl = document.createElement("span");
     this.nameEl.className = "pet-preview-name";
-    this.nameEl.textContent = "MOCHI";
+    this.nameEl.textContent = "PIXEL PETS";
 
     this.moodEl = document.createElement("span");
     this.moodEl.className = "pet-preview-mood";
-    this.moodEl.textContent = "READY";
+    this.moodEl.textContent = "0 ON SCREEN";
 
     this.frameEl.appendChild(this.imgEl);
     this.metaEl.append(this.nameEl, this.moodEl);
@@ -35,20 +35,20 @@ export class PetPreviewBadge {
     mountEl.appendChild(this.root);
   }
 
-  setSpriteUrl(url) {
-    if (url) {
-      this.imgEl.src = url;
-    }
-  }
-
-  update(status, animationState) {
+  update(status, count = 0, latestPet = null) {
     this.root.dataset.status = status.toLowerCase();
-    if (status === PetLifecycleStatus.AWAY) {
-      this.moodEl.textContent = "SLEEPING OFF-SCREEN";
-    } else if (status === PetLifecycleStatus.LEAVING) {
-      this.moodEl.textContent = "HEADING OUT";
+    if (latestPet && latestPet.iconPath) {
+      this.imgEl.src = `../assets/${latestPet.iconPath}`;
+    }
+    if (count === 0) {
+      this.nameEl.textContent = "MOCHI & FRIENDS";
+      this.moodEl.textContent = "0 ON SCREEN";
     } else {
-      this.moodEl.textContent = animationState;
+      this.nameEl.textContent = latestPet ? latestPet.name.toUpperCase() : "PIXEL PETS";
+      this.moodEl.textContent =
+        count === 1
+          ? latestPet?.activityLabel?.toUpperCase() || "PLAYING"
+          : `${count} PETS ACTIVE`;
     }
   }
 }

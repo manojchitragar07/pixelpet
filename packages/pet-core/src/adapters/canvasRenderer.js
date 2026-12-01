@@ -70,14 +70,25 @@ export class CanvasPetRenderer {
   /**
    * Render one frame of the pet sprite and optional sparkles.
    */
-  render({ visible, image, frame, x, yOffset, facing, scale = 1, opacity = 1 }) {
+  render({
+    visible,
+    image,
+    frame,
+    x,
+    yOffset,
+    facing,
+    scale = 1,
+    opacity = 1,
+    groundY: customGroundY = null,
+  }) {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
     ctx.imageSmoothingEnabled = false;
 
     const spriteSize = 32 * this.spriteScale;
-    const groundY = this.height - this.groundPadding;
+    const groundY =
+      customGroundY !== null ? customGroundY : this.height - this.groundPadding;
 
     if (visible && image && frame && opacity > 0) {
       const drawW = spriteSize * scale;

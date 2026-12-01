@@ -3,7 +3,7 @@ import { PetPreviewBadge } from "./PetPreviewBadge.js";
 import { StatusIndicator } from "./StatusIndicator.js";
 
 /**
- * Rounded retro control panel with pet preview, status pill, and ADD / REMOVE buttons.
+ * Top quick control panel preserving ADD PET and safe single-pet REMOVE PET.
  */
 export class ControlPanel {
   constructor(mountEl, { baseSpriteUrl, onAddPet, onRemovePet }) {
@@ -26,11 +26,13 @@ export class ControlPanel {
     this.addButton.type = "button";
     this.addButton.className = "btn btn-primary";
     this.addButton.textContent = "ADD PET";
+    this.addButton.title = "Add Mochi to desktop";
 
     this.removeButton = document.createElement("button");
     this.removeButton.type = "button";
     this.removeButton.className = "btn btn-secondary";
     this.removeButton.textContent = "REMOVE PET";
+    this.removeButton.title = "Remove latest pet from desktop";
 
     actionsCol.append(this.addButton, this.removeButton);
     this.cardEl.append(infoCol, actionsCol);
@@ -41,22 +43,22 @@ export class ControlPanel {
     this.addButton.addEventListener("click", this._handleAdd);
     this.removeButton.addEventListener("click", this._handleRemove);
 
-    this.update(PetLifecycleStatus.AWAY, "IDLE");
+    this.update({ status: PetLifecycleStatus.AWAY, count: 0, maxPets: 16, pets: [] });
   }
 
-  setBaseSpriteUrl(url) {
-    this.previewBadge.setSpriteUrl(url);
-  }
+  update(roster) {
+    const status = roster?.status || PetLifecycleStatus.AWAY;
+    const pets = roster?.pets || [];
+    const count = roster?.count ?? pets.length;
+    const maxPets = roster?.maxPets ?? 16;
+    const hasRemovable = pets.some((p) => !p.isExiting);
+    const latestPet = pets.length > 0 ? pets[pets.length - 1] : null;
 
-  update(status, animationState = "IDLE") {
-    this.statusIndicator.setStatus(status);
-    this.previewBadge.update(status, animationState);
+    this.statusIndicator.setStatus(status, count);
+    this.previewBadge.update(status, count, latestPet);
 
-    const petExists = status !== PetLifecycleStatus.AWAY;
-    const isLeaving = status === PetLifecycleStatus.LEAVING;
-
-    this.addButton.disabled = petExists;
-    this.removeButton.disabled = !petExists || isLeaving;
+    this.addButton.disabled = count >= maxPets;
+    this.removeButton.disabled = !hasRemovable;
   }
 
   destroy() {

@@ -4,7 +4,7 @@ import {
 } from "../../../packages/pet-core/src/index.js";
 
 /**
- * Renders the companion status indicator ("Pet is away.", "Pet is playing.", "Pet is leaving.").
+ * Renders the companion status indicator ("Pet is away.", "Pet is playing.", etc.).
  */
 export class StatusIndicator {
   constructor(mountEl) {
@@ -22,11 +22,18 @@ export class StatusIndicator {
     this.root.append(this.dotEl, this.textEl);
     mountEl.appendChild(this.root);
 
-    this.setStatus(PetLifecycleStatus.AWAY);
+    this.setStatus(PetLifecycleStatus.AWAY, 0);
   }
 
-  setStatus(status) {
+  setStatus(status, count = 0) {
     this.root.dataset.status = status.toLowerCase();
-    this.textEl.textContent = STATUS_LABELS[status] || STATUS_LABELS[PetLifecycleStatus.AWAY];
+    if (status === PetLifecycleStatus.PLAYING && count > 1) {
+      this.textEl.textContent = `${count} pets playing.`;
+    } else if (status === PetLifecycleStatus.LEAVING && count > 1) {
+      this.textEl.textContent = "Pets are leaving.";
+    } else {
+      this.textEl.textContent =
+        STATUS_LABELS[status] || STATUS_LABELS[PetLifecycleStatus.AWAY];
+    }
   }
 }

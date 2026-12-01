@@ -1,44 +1,31 @@
-# PIXEL PET — macOS Desktop Companion
+# PIXEL PET — Cross-Platform Desktop & Mobile Companion
 
 > *"A little companion for your screen."*
 
-Pixel Pet is a transparent macOS Electron desktop companion application powered by a reusable `pet-core` engine and `32×32` retro pixel-art sprite sheets.
+Pixel Pet works across **macOS, Windows, and Linux desktops** (as a transparent floating Electron companion) as well as **mobile screens (iOS, Android) and desktop web browsers** (deployable directly to Vercel).
 
-## Architecture
+## Modes
 
-```text
-pet/
-├── assets/                 # Original 32x32 pixel-art sprite sheets (character, animations, expressions)
-├── electron/
-│   ├── main.cjs            # Electron main process (2 windows, screen bounds, IPC, 60Hz pet simulation)
-│   └── preload.cjs         # Secure contextBridge IPC API (contextIsolation: true, nodeIntegration: false)
-├── frontend/
-│   ├── index.html          # Window 1: Control Panel (PIXEL PET, status, ADD PET, REMOVE PET)
-│   ├── pet.html            # Window 2: Transparent Floating Pet window
-│   └── src/
-│       ├── main.js         # Control Panel renderer controller
-│       ├── petWindow.js    # Floating Pet canvas renderer, click & drag interactions
-│       └── components/     # ControlPanel, PetPreviewBadge, StatusIndicator
-├── packages/
-│   └── pet-core/           # Shared state machine, sprite animator, movement engine, canvas renderer
-├── scripts/
-│   ├── launch_electron.cjs # Strips ELECTRON_RUN_AS_NODE and launches Electron cleanly
-│   └── generate_assets.py  # Pixel-art PNG sprite sheet generator
-└── backend/                # Existing Python REST API & unit tests
-```
-
-## Launch Desktop Application
+### 1. Desktop App (macOS, Windows, Linux via Electron)
+Spawns two independent windows:
+- **Control Panel**: `PIXEL PET` title, status indicator, `ADD PET` and `REMOVE PET`.
+- **Floating Pet**: Transparent, frameless, always-on-top window moving directly across your OS desktop.
 
 ```bash
+npm install
 npm start
 ```
 
-## Interactions
+### 2. Web & Mobile Screens (iOS, Android, Desktop Browsers, Vercel)
+When opened in any browser (including phones and tablets), Mochi spawns directly on a transparent full-viewport overlay with touch-drag, tap-for-happy reactions, safe-area support, and responsive sizing.
 
-- **ADD PET**: Spawns Mochi directly on your macOS desktop with a pop-in animation and autonomous walking, idle pauses, and occasional jumps. Repeated clicks safely avoid duplicate instances.
-- **Click Mochi**: Triggers a happy reaction and pixel sparkles.
-- **Drag Mochi**: Drag Mochi anywhere across your screen or multi-display workspace.
-- **REMOVE PET**: Mochi walks to the nearest screen edge, fades out smoothly, and hides the floating window while keeping the Control Panel open (`Pet is away.`).
+Build the static web bundle into `dist/`:
+
+```bash
+npm run build
+```
+
+Configured for **Vercel** via [`vercel.json`](vercel.json) (`framework: null`, `installCommand: "npm install --ignore-scripts"`, `buildCommand: "npm run build"`, `outputDirectory: "dist"`).
 
 ## Tests
 

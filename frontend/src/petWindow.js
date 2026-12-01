@@ -1,12 +1,5 @@
-import {
-  CanvasPetRenderer,
-  DEFAULT_ANIMATION_SPECS,
-  PetLifecycleStatus,
-  PetState,
-  SpriteAnimationController,
-  SpriteSheetLoader,
-} from "../../packages/pet-core/src/index.js";
-import { ASSET_URLS, SPRITE_DISPLAY_SCALE } from "./config.js";
+import { DesktopPetRenderer } from "../../packages/pet-core/src/index.js";
+import { SPRITE_DISPLAY_SCALE } from "./config.js";
 
 async function bootstrapPetWindow() {
   const canvas = document.getElementById("floating-pet-canvas");
@@ -16,96 +9,89 @@ async function bootstrapPetWindow() {
     throw new Error("pixelPetAPI preload bridge is not available.");
   }
 
-  const loader = new SpriteSheetLoader();
-  await loader.loadAll(ASSET_URLS);
-
-  const animator = new SpriteAnimationController(DEFAULT_ANIMATION_SPECS);
-  animator.setAnimation(PetState.IDLE);
-
-  const renderer = new CanvasPetRenderer(canvas, {
+  const renderer = new DesktopPetRenderer(canvas, {
     spriteScale: SPRITE_DISPLAY_SCALE,
-    groundPadding: 14,
+    assetsRootUrl: "../assets",
   });
 
-  const syncCanvasSize = () => {
+  await renderer.preloadAllSpecies();
+
+  const syncSize = () => {
     renderer.resize(window.innerWidth, window.innerHeight);
   };
-  syncCanvasSize();
-  window.addEventListener("resize", syncCanvasSize);
+  syncSize();
+  window.addEventListener("resize", syncSize);
 
-  let petState = {
-    active: false,
-    status: PetLifecycleStatus.AWAY,
-    state: PetState.IDLE,
-    facing: 1,
-    yOffset: 0,
-    scale: 1,
-    opacity: 1,
+  let latestPets = [];
+
+  const applyFrame = (payload) => {
+    if (!payload) return;
+    latestPets = payload.pets || [];
+    if (Array.isArray(payload.sparks)) {
+      for (const sp of payload.sparks) {
+        renderer.spawnSparkles(sp.x, sp.y, sp.color, sp.count || 7);
+      }
+    }
   };
 
-  const applyRenderState = (next) => {
-    if (!next) return;
-    if (next.state && next.state !== animator.activeKey) {
-      animator.setAnimation(next.state);
-    }
-    if (next.sparkle) {
-      const groundY = renderer.height - renderer.groundPadding;
-      renderer.spawnSparkles(renderer.width / 2, groundY - 42, 8);
-    }
-    petState = next;
-  };
+  const unsubscribe = api.onRenderFrame(applyFrame);
+  const initial = await api.getRenderFrame();
+  applyFrame(initial);
 
-  const unsubscribe = api.onPetState(applyRenderState);
-  const initial = await api.getPetState();
-  applyRenderState(initial);
-
-  // Click (happy reaction) & Drag (move across macOS desktop) handling
-  let dragging = false;
+  // Per-pet click & drag handling across the transparent overlay
+  let dragPetId = null;
   let moved = false;
   let startScreenX = 0;
   let startScreenY = 0;
 
+  const onPointerMoveHover = (event) => {
+    if (dragPetId) return;
+    const hit = renderer.hitTest(latestPets, event.clientX, event.clientY);
+    canvas.style.cursor = hit ? "grab" : "default";
+  };
+
   const onPointerDown = (event) => {
-    if (
-      event.button !== 0 ||
-      !petState.active ||
-      petState.status !== PetLifecycleStatus.PLAYING
-    ) {
-      return;
-    }
-    dragging = true;
+    if (event.button !== 0) return;
+    const hit = renderer.hitTest(latestPets, event.clientX, event.clientY);
+    if (!hit) return;
+
+    dragPetId = hit.id;
     moved = false;
     startScreenX = event.screenX;
     startScreenY = event.screenY;
-    canvas.classList.add("is-dragging");
+    canvas.style.cursor = "grabbing";
     canvas.setPointerCapture(event.pointerId);
-    api.dragStart(event.screenX, event.screenY);
+    api.dragStart(dragPetId, event.screenX, event.screenY);
   };
 
   const onPointerMove = (event) => {
-    if (!dragging) return;
+    if (!dragPetId) {
+      onPointerMoveHover(event);
+      return;
+    }
     const dist = Math.hypot(
       event.screenX - startScreenX,
       event.screenY - startScreenY
     );
-    if (dist >= 4) {
+    if (dist >= 5) {
       moved = true;
     }
     if (moved) {
-      api.dragMove(event.screenX, event.screenY);
+      api.dragMove(dragPetId, event.screenX, event.screenY);
     }
   };
 
   const finishPointer = (event) => {
-    if (!dragging) return;
-    dragging = false;
-    canvas.classList.remove("is-dragging");
+    if (!dragPetId) return;
+    const petId = dragPetId;
+    dragPetId = null;
+    canvas.style.cursor = "grab";
     if (canvas.hasPointerCapture(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
     }
-    api.dragEnd();
+    api.dragEnd(petId);
     if (!moved) {
-      api.petClicked();
+      api.petClicked(petId);
     }
   };
 
@@ -114,7 +100,6 @@ async function bootstrapPetWindow() {
   canvas.addEventListener("pointerup", finishPointer);
   canvas.addEventListener("pointercancel", finishPointer);
 
-  // Smooth 60fps sprite frame & effects loop
   let rafId = null;
   let lastTime = performance.now();
 
@@ -123,25 +108,7 @@ async function bootstrapPetWindow() {
     lastTime = now;
 
     renderer.updateEffects(dt);
-
-    if (petState.active) {
-      animator.update(dt);
-      const frame = animator.getCurrentFrame();
-      const image = frame ? loader.get(frame.assetKey) : null;
-      renderer.render({
-        visible: true,
-        image,
-        frame,
-        x: renderer.width / 2,
-        yOffset: petState.yOffset || 0,
-        facing: petState.facing || 1,
-        scale: petState.scale ?? 1,
-        opacity: petState.opacity ?? 1,
-      });
-    } else {
-      renderer.clear();
-    }
-
+    renderer.render(latestPets);
     rafId = window.requestAnimationFrame(tick);
   };
 
@@ -155,7 +122,7 @@ async function bootstrapPetWindow() {
         rafId = null;
       }
       unsubscribe();
-      window.removeEventListener("resize", syncCanvasSize);
+      window.removeEventListener("resize", syncSize);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", finishPointer);
@@ -167,5 +134,5 @@ async function bootstrapPetWindow() {
 }
 
 bootstrapPetWindow().catch((err) => {
-  console.error("Failed to initialize Floating Pet window:", err);
+  console.error("Failed to initialize Multi-Pet Overlay:", err);
 });

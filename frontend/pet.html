@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mochi</title>
+    <title>Pixel Pet Desktop Layer</title>
     <style>
       html,
       body {
@@ -24,16 +24,12 @@
         background: transparent;
         image-rendering: pixelated;
         image-rendering: crisp-edges;
-        cursor: grab;
-      }
-
-      #floating-pet-canvas.is-dragging {
-        cursor: grabbing;
+        cursor: default;
       }
     </style>
   </head>
   <body>
-    <canvas id="floating-pet-canvas" class="pixel-art" aria-label="Floating Pixel Pet"></canvas>
+    <canvas id="floating-pet-canvas" class="pixel-art" aria-label="Floating Pixel Pets"></canvas>
     <script type="module" src="./src/petWindow.js"></script>
   </body>
 </html>
