@@ -1,8 +1,8 @@
 -- ============================================================================
--- PIXEL PET - Supabase PostgreSQL Schema & Row Level Security (RLS)
+-- PIXEL PET - Supabase PostgreSQL Schema, Grants & Row Level Security (RLS)
 -- ============================================================================
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
 -- ----------------------------------------------------------------------------
 -- 1. TABLES
@@ -49,10 +49,7 @@ CREATE TABLE IF NOT EXISTS public.user_preferences (
 -- 2. INDEXES
 -- ----------------------------------------------------------------------------
 
-CREATE INDEX IF NOT EXISTS idx_pets_user_id ON public.pets(user_id);
 CREATE INDEX IF NOT EXISTS idx_pets_user_created ON public.pets(user_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_pet_settings_pet_id ON public.pet_settings(pet_id);
-CREATE INDEX IF NOT EXISTS idx_user_preferences_user_id ON public.user_preferences(user_id);
 
 -- ----------------------------------------------------------------------------
 -- 3. UPDATED_AT & AUTO-PROVISIONING TRIGGERS
@@ -61,9 +58,10 @@ CREATE INDEX IF NOT EXISTS idx_user_preferences_user_id ON public.user_preferenc
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = ''
 AS $$
 BEGIN
-  NEW.updated_at = timezone('utc', now());
+  NEW.updated_at = pg_catalog.timezone('utc', pg_catalog.now());
   RETURN NEW;
 END;
 $$;
@@ -87,7 +85,7 @@ CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 BEGIN
   INSERT INTO public.profiles (id, full_name, email, avatar_url)
@@ -111,6 +109,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
@@ -120,7 +120,7 @@ CREATE OR REPLACE FUNCTION public.handle_new_pet()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 BEGIN
   INSERT INTO public.pet_settings (pet_id)
@@ -130,13 +130,40 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.handle_new_pet() FROM PUBLIC, anon, authenticated;
+
 DROP TRIGGER IF EXISTS on_pet_created ON public.pets;
 CREATE TRIGGER on_pet_created
   AFTER INSERT ON public.pets
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_pet();
 
 -- ----------------------------------------------------------------------------
--- 4. ROW LEVEL SECURITY (RLS)
+-- 4. DATA API ROLE GRANTS
+-- ----------------------------------------------------------------------------
+
+REVOKE ALL ON TABLE
+  public.profiles,
+  public.pets,
+  public.pet_settings,
+  public.user_preferences
+FROM PUBLIC, anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.profiles,
+  public.pets,
+  public.pet_settings,
+  public.user_preferences
+TO authenticated;
+
+GRANT ALL ON TABLE
+  public.profiles,
+  public.pets,
+  public.pet_settings,
+  public.user_preferences
+TO service_role;
+
+-- ----------------------------------------------------------------------------
+-- 5. ROW LEVEL SECURITY (RLS)
 -- ----------------------------------------------------------------------------
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -148,95 +175,107 @@ ALTER TABLE public.user_preferences ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
 CREATE POLICY "Users can view own profile"
   ON public.profiles FOR SELECT
-  USING (auth.uid() = id);
+  TO authenticated
+  USING ((select auth.uid()) = id);
 
 DROP POLICY IF EXISTS "Users can insert own profile" ON public.profiles;
 CREATE POLICY "Users can insert own profile"
   ON public.profiles FOR INSERT
-  WITH CHECK (auth.uid() = id);
+  TO authenticated
+  WITH CHECK ((select auth.uid()) = id);
 
 DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
 CREATE POLICY "Users can update own profile"
   ON public.profiles FOR UPDATE
-  USING (auth.uid() = id)
-  WITH CHECK (auth.uid() = id);
+  TO authenticated
+  USING ((select auth.uid()) = id)
+  WITH CHECK ((select auth.uid()) = id);
 
 DROP POLICY IF EXISTS "Users can delete own profile" ON public.profiles;
 CREATE POLICY "Users can delete own profile"
   ON public.profiles FOR DELETE
-  USING (auth.uid() = id);
+  TO authenticated
+  USING ((select auth.uid()) = id);
 
 -- pets: users may only access pets they own
 DROP POLICY IF EXISTS "Users can view own pets" ON public.pets;
 CREATE POLICY "Users can view own pets"
   ON public.pets FOR SELECT
-  USING (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can insert own pets" ON public.pets;
 CREATE POLICY "Users can insert own pets"
   ON public.pets FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
+  TO authenticated
+  WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can update own pets" ON public.pets;
 CREATE POLICY "Users can update own pets"
   ON public.pets FOR UPDATE
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can delete own pets" ON public.pets;
 CREATE POLICY "Users can delete own pets"
   ON public.pets FOR DELETE
-  USING (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id);
 
 -- pet_settings: ownership checked via parent pets.user_id
 DROP POLICY IF EXISTS "Users can view own pet settings" ON public.pet_settings;
 CREATE POLICY "Users can view own pet settings"
   ON public.pet_settings FOR SELECT
+  TO authenticated
   USING (
     EXISTS (
       SELECT 1 FROM public.pets
       WHERE public.pets.id = public.pet_settings.pet_id
-        AND public.pets.user_id = auth.uid()
+        AND public.pets.user_id = (select auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "Users can insert own pet settings" ON public.pet_settings;
 CREATE POLICY "Users can insert own pet settings"
   ON public.pet_settings FOR INSERT
+  TO authenticated
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.pets
       WHERE public.pets.id = public.pet_settings.pet_id
-        AND public.pets.user_id = auth.uid()
+        AND public.pets.user_id = (select auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "Users can update own pet settings" ON public.pet_settings;
 CREATE POLICY "Users can update own pet settings"
   ON public.pet_settings FOR UPDATE
+  TO authenticated
   USING (
     EXISTS (
       SELECT 1 FROM public.pets
       WHERE public.pets.id = public.pet_settings.pet_id
-        AND public.pets.user_id = auth.uid()
+        AND public.pets.user_id = (select auth.uid())
     )
   )
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.pets
       WHERE public.pets.id = public.pet_settings.pet_id
-        AND public.pets.user_id = auth.uid()
+        AND public.pets.user_id = (select auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "Users can delete own pet settings" ON public.pet_settings;
 CREATE POLICY "Users can delete own pet settings"
   ON public.pet_settings FOR DELETE
+  TO authenticated
   USING (
     EXISTS (
       SELECT 1 FROM public.pets
       WHERE public.pets.id = public.pet_settings.pet_id
-        AND public.pets.user_id = auth.uid()
+        AND public.pets.user_id = (select auth.uid())
     )
   );
 
@@ -244,20 +283,24 @@ CREATE POLICY "Users can delete own pet settings"
 DROP POLICY IF EXISTS "Users can view own preferences" ON public.user_preferences;
 CREATE POLICY "Users can view own preferences"
   ON public.user_preferences FOR SELECT
-  USING (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can insert own preferences" ON public.user_preferences;
 CREATE POLICY "Users can insert own preferences"
   ON public.user_preferences FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
+  TO authenticated
+  WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can update own preferences" ON public.user_preferences;
 CREATE POLICY "Users can update own preferences"
   ON public.user_preferences FOR UPDATE
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can delete own preferences" ON public.user_preferences;
 CREATE POLICY "Users can delete own preferences"
   ON public.user_preferences FOR DELETE
-  USING (auth.uid() = user_id);
+  TO authenticated
+  USING ((select auth.uid()) = user_id);
