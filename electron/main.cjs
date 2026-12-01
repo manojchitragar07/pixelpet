@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, screen } = require("electron");
+const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -525,10 +527,34 @@ async function runWebMobileVerification() {
     if (!cond) throw new Error(`Web/Mobile E2E assertion failed: ${msg}`);
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const waitForLoad = (win) =>
-    win.webContents.isLoading()
-      ? new Promise((r) => win.webContents.once("did-finish-load", r))
-      : Promise.resolve();
+  const distRoot = path.join(PROJECT_ROOT, "dist");
+  const mimeMap = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".png": "image/png",
+    ".json": "application/json",
+  };
+  const notFoundPaths = [];
+
+  const server = http.createServer((req, res) => {
+    const cleanPath = (req.url || "/").split("?")[0];
+    const rel = cleanPath === "/" ? "index.html" : cleanPath.replace(/^\/+/, "");
+    const target = path.resolve(distRoot, rel);
+    if (!target.startsWith(distRoot) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+      notFoundPaths.push(cleanPath);
+      res.writeHead(404);
+      res.end("Not Found");
+      return;
+    }
+    const ext = path.extname(target);
+    res.writeHead(200, { "Content-Type": mimeMap[ext] || "application/octet-stream" });
+    fs.createReadStream(target).pipe(res);
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/`;
 
   const consoleErrors = [];
   const webWin = new BrowserWindow({
@@ -547,8 +573,8 @@ async function runWebMobileVerification() {
   });
 
   try {
-    await webWin.loadFile(path.join(PROJECT_ROOT, "dist", "index.html"));
-    await sleep(600);
+    await webWin.loadURL(baseUrl);
+    await sleep(700);
 
     const initCheck = await webWin.webContents.executeJavaScript(`(() => ({
       runtime: document.documentElement.dataset.runtime,
@@ -563,13 +589,12 @@ async function runWebMobileVerification() {
     assert(initCheck.cardCount === 8, `Expected 8 cards on mobile, got ${initCheck.cardCount}`);
     assert(initCheck.hasWebLayer, "Web floating pet layer must mount");
 
-    // Select Coco & Piko and click ADD TO DESKTOP on mobile 375px viewport
+    // Select all 8 species and add to desktop on mobile 375px viewport
     await webWin.webContents.executeJavaScript(`(() => {
-      document.querySelector('[data-species-id="coco"]').click();
-      document.querySelector('[data-species-id="piko"]').click();
+      document.querySelectorAll('.pet-card').forEach(c => c.click());
       document.querySelector('.btn-add-selected').click();
     })()`);
-    await sleep(500);
+    await sleep(600);
 
     const activeCheck = await webWin.webContents.executeJavaScript(`(() => {
       const c = document.querySelector('.web-pet-canvas');
@@ -585,22 +610,27 @@ async function runWebMobileVerification() {
         opaque,
       };
     })()`);
-    assert(activeCheck.status === "2 pets playing.", `Expected 2 pets playing., got ${activeCheck.status}`);
-    assert(activeCheck.myPetsCount === 2, `Expected 2 active items, got ${activeCheck.myPetsCount}`);
-    assert(activeCheck.opaque > 80, `Expected drawn pets on mobile canvas, got ${activeCheck.opaque}`);
+    assert(activeCheck.status === "8 pets playing.", `Expected 8 pets playing., got ${activeCheck.status}`);
+    assert(activeCheck.myPetsCount === 8, `Expected 8 active items, got ${activeCheck.myPetsCount}`);
+    assert(activeCheck.opaque > 200, `Expected drawn pets on mobile canvas, got ${activeCheck.opaque}`);
+    assert(notFoundPaths.length === 0, `404 paths detected: ${notFoundPaths.join(", ")}`);
     assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
 
-    console.log("MULTI_PET_WEB_MOBILE_E2E_PASSED");
+    console.log("VERCEL_HTTP_WEB_MOBILE_E2E_PASSED");
     app.exit(0);
   } catch (err) {
-    console.error("MULTI_PET_WEB_MOBILE_E2E_FAILED:", err);
+    console.error("VERCEL_HTTP_WEB_MOBILE_E2E_FAILED:", err);
     app.exit(1);
   } finally {
     if (!webWin.isDestroyed()) webWin.destroy();
+    server.close();
   }
 }
 
-const gotLock = app.requestSingleInstanceLock();
+const isVerificationMode =
+  process.argv.includes("--verify-e2e") ||
+  process.argv.includes("--verify-web-mobile");
+const gotLock = isVerificationMode ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {

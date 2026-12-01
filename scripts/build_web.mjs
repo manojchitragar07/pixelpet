@@ -13,18 +13,26 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
 const DIST = path.join(ROOT, "dist");
 
-function copyRecursive(src, dest, transform = null) {
+const SKIP_FRONTEND_ENTRIES = new Set([
+  "server.py",
+  "pet.html",
+  "petWindow.js",
+  "api",
+]);
+
+function copyRecursive(src, dest, transform = null, skipSet = null) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src)) {
-      copyRecursive(path.join(src, entry), path.join(dest, entry), transform);
+      if (skipSet && skipSet.has(entry)) continue;
+      copyRecursive(path.join(src, entry), path.join(dest, entry), transform, skipSet);
     }
     return;
   }
 
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  if (transform && src.endsWith(".js")) {
+  if (transform && (src.endsWith(".js") || src.endsWith(".html"))) {
     const content = fs.readFileSync(src, "utf8");
     fs.writeFileSync(dest, transform(content, src), "utf8");
   } else {
@@ -35,11 +43,15 @@ function copyRecursive(src, dest, transform = null) {
 fs.rmSync(DIST, { recursive: true, force: true });
 fs.mkdirSync(DIST, { recursive: true });
 
-// Copy frontend/ -> dist/ and adapt relative imports for lifted root
-copyRecursive(path.join(ROOT, "frontend"), DIST, (content) =>
-  content
-    .replace(/(?:\.\.\/)+packages\//g, (match) => match.slice(3))
-    .replace(/\.\.\/assets/g, "./assets")
+// Copy web/mobile frontend -> dist/ and adapt relative imports for lifted root
+copyRecursive(
+  path.join(ROOT, "frontend"),
+  DIST,
+  (content) =>
+    content
+      .replace(/(?:\.\.\/)+packages\//g, (match) => match.slice(3))
+      .replace(/\.\.\/assets/g, "./assets"),
+  SKIP_FRONTEND_ENTRIES
 );
 
 // Copy shared engine & pixel-art sprite sheets into dist/

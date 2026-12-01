@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "npm install --ignore-scripts",
+  "installCommand": "node -e \"console.log('Static web build: skipping Electron binary install')\"",
   "buildCommand": "npm run build",
   "outputDirectory": "dist"
 }
