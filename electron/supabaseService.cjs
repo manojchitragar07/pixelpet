@@ -1,30 +1,8 @@
+const { randomUUID } = require("node:crypto");
 const { createClient } = require("@supabase/supabase-js");
 const { getSupabaseConfig } = require("./env.cjs");
 const { SessionStore } = require("./sessionStore.cjs");
-const {
-  validateEmail,
-  validateFullName,
-  validatePasswordStrength,
-  validateRegistration,
-} = require("./validators.cjs");
-
-function friendlyAuthError(err) {
-  const msg = String(err?.message || err || "Authentication error.");
-  const lower = msg.toLowerCase();
-  if (lower.includes("invalid login credentials")) {
-    return "Invalid email address or password.";
-  }
-  if (lower.includes("email not confirmed")) {
-    return "Please verify your email address before signing in.";
-  }
-  if (lower.includes("user already registered") || lower.includes("already been registered")) {
-    return "An account with this email already exists.";
-  }
-  if (lower.includes("rate limit")) {
-    return "Too many attempts. Please wait a moment and try again.";
-  }
-  return msg;
-}
+const { validateName } = require("./validators.cjs");
 
 function isMissingSchemaError(err) {
   const code = String(err?.code || "");
@@ -41,34 +19,12 @@ class SupabaseService {
   constructor({ sessionStore = new SessionStore() } = {}) {
     this.config = getSupabaseConfig();
     this.sessionStore = sessionStore;
-    this.session = null;
     this.user = null;
     this.schemaReady = true;
-
-    this._authClient = null;
-    this._adminClient = null;
-
-    if (this.config.configured) {
-      this._authClient = createClient(this.config.url, this.config.publishableKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-        },
-      });
-      if (this.config.secretKey) {
-        this._adminClient = createClient(this.config.url, this.config.secretKey, {
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-          },
-        });
-      }
-    }
   }
 
   _requireConfigured() {
-    if (!this.config.configured || !this._authClient) {
+    if (!this.config.configured) {
       return {
         ok: false,
         error: `Missing Supabase configuration: ${this.config.missing.join(", ")}`,
@@ -77,247 +33,171 @@ class SupabaseService {
     return { ok: true };
   }
 
-  _getUserDbClient() {
-    if (!this._authClient || !this.session?.access_token) return null;
+  _getDbClient(userId = this.user?.id) {
+    if (!this.config.configured || !userId) return null;
     return createClient(this.config.url, this.config.publishableKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+        detectSessionInUrl: false,
       },
       global: {
         headers: {
-          Authorization: `Bearer ${this.session.access_token}`,
+          "x-pixel-user-id": userId,
         },
       },
     });
   }
 
-  _setActiveSession(session, user) {
-    this.session = session;
-    this.user = user || session?.user || null;
-    if (session) {
-      this.sessionStore.save(session);
+  _setLocalUser(user) {
+    this.user = user || null;
+    if (user?.id) {
+      this.sessionStore.save({ id: user.id, name: user.name || "" });
+    } else {
+      this.sessionStore.clear();
     }
   }
 
-  clearMemoryAndSession() {
-    this.session = null;
-    this.user = null;
-    this.sessionStore.clear();
+  clearLocalUser() {
+    this._setLocalUser(null);
   }
 
-  async ensureAuthenticatedSession() {
-    if (!this.session?.access_token || !this._authClient) {
-      return { ok: false, error: "Please sign in to continue." };
-    }
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (this.session.expires_at && this.session.expires_at - nowSec < 60 && this.session.refresh_token) {
-      const { data, error } = await this._authClient.auth.refreshSession({
-        refresh_token: this.session.refresh_token,
-      });
-      if (error || !data?.session) {
-        this.clearMemoryAndSession();
-        return { ok: false, error: "Your session has expired. Please sign in again." };
-      }
-      this._setActiveSession(data.session, data.user);
-    }
-    return { ok: true };
-  }
-
-  async restoreSession() {
+  async restoreUser() {
     const cfg = this._requireConfigured();
-    if (!cfg.ok) return { authenticated: false, ...cfg };
+    if (!cfg.ok) return { entered: false, ...cfg };
 
     const saved = this.sessionStore.load();
-    if (!saved?.access_token || !saved?.refresh_token) {
-      return { ok: true, authenticated: false };
+    if (!saved?.id) {
+      this.clearLocalUser();
+      return { ok: true, entered: false };
     }
 
-    const { data, error } = await this._authClient.auth.setSession({
-      access_token: saved.access_token,
-      refresh_token: saved.refresh_token,
-    });
+    this.user = { id: saved.id, name: saved.name || "" };
+    const db = this._getDbClient(saved.id);
+    const { data, error } = await db
+      .from("users")
+      .select("*")
+      .eq("id", saved.id)
+      .maybeSingle();
 
-    if (error || !data?.session || !data?.user) {
-      this.clearMemoryAndSession();
-      return { ok: true, authenticated: false };
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        this.schemaReady = false;
+        return {
+          ok: true,
+          entered: true,
+          schemaMissing: true,
+          schemaMessage:
+            "Database tables are not migrated yet. Run supabase/migrations/002_simple_users.sql in Supabase SQL Editor.",
+          user: { id: saved.id, name: saved.name || "Friend", created_at: new Date().toISOString() },
+          preferences: { theme: "warm-retro", application_preferences: { restorePetsOnLogin: true } },
+          pets: [],
+        };
+      }
+      return { ok: true, entered: false };
     }
 
-    this._setActiveSession(data.session, data.user);
+    if (!data) {
+      this.clearLocalUser();
+      return { ok: true, entered: false };
+    }
+
+    this._setLocalUser(data);
     return this.loadUserBundle();
   }
 
-  async register({ fullName, email, password, confirmPassword }) {
+  async enterWorld({ name }) {
     const cfg = this._requireConfigured();
     if (!cfg.ok) return cfg;
 
-    const valid = validateRegistration({ fullName, email, password, confirmPassword });
+    const valid = validateName(name);
     if (!valid.ok) return valid;
 
-    const { data, error } = await this._authClient.auth.signUp({
-      email: valid.value.email,
-      password: valid.value.password,
-      options: {
-        data: {
-          full_name: valid.value.fullName,
-        },
-      },
-    });
+    const newId = randomUUID();
+    const db = this._getDbClient(newId);
+    const { data, error } = await db
+      .from("users")
+      .insert({ id: newId, name: valid.value })
+      .select("*")
+      .single();
 
     if (error) {
-      return { ok: false, error: friendlyAuthError(error) };
-    }
-
-    // Supabase returns empty identities array when email already exists and confirmation is enabled
-    if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-      return { ok: false, error: "An account with this email already exists." };
-    }
-
-    if (!data?.session) {
-      return {
-        ok: true,
-        authenticated: false,
-        needsEmailVerification: true,
-        message:
-          "Account created! We sent a verification link to your email. Please verify it, then sign in.",
-      };
-    }
-
-    this._setActiveSession(data.session, data.user);
-    await this._ensureProfileAndPrefs(valid.value.fullName);
-    return this.loadUserBundle();
-  }
-
-  async login({ email, password }) {
-    const cfg = this._requireConfigured();
-    if (!cfg.ok) return cfg;
-
-    const emailRes = validateEmail(email);
-    if (!emailRes.ok) return emailRes;
-    if (!password) return { ok: false, error: "Password is required." };
-
-    const { data, error } = await this._authClient.auth.signInWithPassword({
-      email: emailRes.value,
-      password: String(password),
-    });
-
-    if (error || !data?.session || !data?.user) {
-      return { ok: false, error: friendlyAuthError(error) };
-    }
-
-    this._setActiveSession(data.session, data.user);
-    await this._ensureProfileAndPrefs(data.user.user_metadata?.full_name || "");
-    return this.loadUserBundle();
-  }
-
-  async requestPasswordReset(email) {
-    const cfg = this._requireConfigured();
-    if (!cfg.ok) return cfg;
-
-    const emailRes = validateEmail(email);
-    if (!emailRes.ok) return emailRes;
-
-    const { error } = await this._authClient.auth.resetPasswordForEmail(emailRes.value);
-    if (error) {
-      return { ok: false, error: friendlyAuthError(error) };
-    }
-    return {
-      ok: true,
-      message: "Password reset email sent! Check your inbox for reset instructions.",
-    };
-  }
-
-  async logout() {
-    try {
-      if (this._authClient && this.session?.access_token && this.session?.refresh_token) {
-        await this._authClient.auth.setSession({
-          access_token: this.session.access_token,
-          refresh_token: this.session.refresh_token,
-        });
-        await this._authClient.auth.signOut().catch(() => {});
-      }
-    } finally {
-      this.clearMemoryAndSession();
-    }
-    return { ok: true, authenticated: false };
-  }
-
-  async _ensureProfileAndPrefs(fallbackName = "") {
-    const db = this._getUserDbClient();
-    if (!db || !this.user) return;
-
-    const { data: existingProfile, error: profErr } = await db
-      .from("profiles")
-      .select("id")
-      .eq("id", this.user.id)
-      .maybeSingle();
-
-    if (profErr) {
-      if (isMissingSchemaError(profErr)) {
+      if (isMissingSchemaError(error)) {
         this.schemaReady = false;
+        const localUser = {
+          id: newId,
+          name: valid.value,
+          created_at: new Date().toISOString(),
+        };
+        this._setLocalUser(localUser);
+        return {
+          ok: true,
+          entered: true,
+          schemaMissing: true,
+          schemaMessage:
+            "Database tables are not migrated yet. Run supabase/migrations/002_simple_users.sql in Supabase SQL Editor.",
+          user: localUser,
+          preferences: { theme: "warm-retro", application_preferences: { restorePetsOnLogin: true } },
+          pets: [],
+        };
       }
-      return;
+      return { ok: false, error: error.message || "Could not save your name." };
     }
 
-    this.schemaReady = true;
-    if (!existingProfile) {
-      await db.from("profiles").insert({
-        id: this.user.id,
-        full_name: fallbackName || this.user.user_metadata?.full_name || "",
-        email: this.user.email || "",
-        avatar_url: this.user.user_metadata?.avatar_url || "",
-      });
-    }
+    this._setLocalUser(data);
+    return this.loadUserBundle();
+  }
 
-    const { data: existingPrefs } = await db
-      .from("user_preferences")
-      .select("id")
-      .eq("user_id", this.user.id)
-      .maybeSingle();
-
-    if (!existingPrefs) {
-      await db.from("user_preferences").insert({
-        user_id: this.user.id,
-        theme: "warm-retro",
-        application_preferences: { restorePetsOnLogin: true, autoWalk: true },
-      });
-    }
+  async switchUser() {
+    this.clearLocalUser();
+    return { ok: true, entered: false };
   }
 
   async loadUserBundle() {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return { authenticated: false, ...authCheck };
+    if (!this.user?.id) {
+      return { ok: true, entered: false };
+    }
+    const db = this._getDbClient(this.user.id);
+    if (!db) return { ok: false, entered: false, error: "Supabase not configured." };
 
-    const db = this._getUserDbClient();
     const fallbackUser = {
       id: this.user.id,
-      email: this.user.email,
-      full_name: this.user.user_metadata?.full_name || "",
-      avatar_url: this.user.user_metadata?.avatar_url || "",
-      created_at: this.user.created_at,
+      name: this.user.name || "Friend",
+      created_at: this.user.created_at || new Date().toISOString(),
     };
 
-    const { data: profile, error: profErr } = await db
-      .from("profiles")
+    const { data: userRow, error: userErr } = await db
+      .from("users")
       .select("*")
       .eq("id", this.user.id)
       .maybeSingle();
 
-    if (profErr && isMissingSchemaError(profErr)) {
+    if (userErr && isMissingSchemaError(userErr)) {
       this.schemaReady = false;
       return {
         ok: true,
-        authenticated: true,
+        entered: true,
         schemaMissing: true,
         schemaMessage:
-          "Database tables are not migrated yet. Run supabase/migrations/001_initial_schema.sql in Supabase SQL Editor.",
-        profile: fallbackUser,
-        preferences: { theme: "warm-retro", application_preferences: {} },
+          "Database tables are not migrated yet. Run supabase/migrations/002_simple_users.sql in Supabase SQL Editor.",
+        user: fallbackUser,
+        preferences: { theme: "warm-retro", application_preferences: { restorePetsOnLogin: true } },
         pets: [],
       };
     }
 
+    if (userErr) {
+      return { ok: false, entered: false, error: userErr.message };
+    }
+
+    if (!userRow) {
+      this.clearLocalUser();
+      return { ok: true, entered: false };
+    }
+
     this.schemaReady = true;
+    this._setLocalUser(userRow);
+
     const { data: prefs } = await db
       .from("user_preferences")
       .select("*")
@@ -352,9 +232,9 @@ class SupabaseService {
 
     return {
       ok: true,
-      authenticated: true,
+      entered: true,
       schemaMissing: false,
-      profile: profile || fallbackUser,
+      user: userRow,
       preferences: prefs || {
         theme: "warm-retro",
         application_preferences: { restorePetsOnLogin: true, autoWalk: true },
@@ -363,89 +243,34 @@ class SupabaseService {
     };
   }
 
-  async updateProfile({ fullName, avatarUrl }) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-
-    const nameRes = validateFullName(fullName);
+  async updateProfile({ name }) {
+    if (!this.user?.id) return { ok: false, error: "Please enter your name first." };
+    const nameRes = validateName(name);
     if (!nameRes.ok) return nameRes;
 
-    const cleanAvatar = String(avatarUrl || "").trim();
-    if (cleanAvatar && !/^https?:\/\//i.test(cleanAvatar) && !cleanAvatar.startsWith("data:image/")) {
-      return { ok: false, error: "Avatar URL must start with http://, https://, or be empty." };
-    }
-
-    await this._authClient.auth.setSession({
-      access_token: this.session.access_token,
-      refresh_token: this.session.refresh_token,
-    });
-    const { data: userData, error: authUpdateErr } = await this._authClient.auth.updateUser({
-      data: { full_name: nameRes.value, avatar_url: cleanAvatar },
-    });
-    if (authUpdateErr) {
-      return { ok: false, error: friendlyAuthError(authUpdateErr) };
-    }
-    if (userData?.user) {
-      this.user = userData.user;
-    }
-
-    const db = this._getUserDbClient();
-
     if (!this.schemaReady) {
-      return {
-        ok: true,
-        profile: {
-          id: this.user.id,
-          email: this.user.email,
-          full_name: nameRes.value,
-          avatar_url: cleanAvatar,
-          created_at: this.user.created_at,
-        },
-      };
+      const updated = { ...this.user, name: nameRes.value };
+      this._setLocalUser(updated);
+      return { ok: true, user: updated };
     }
 
+    const db = this._getDbClient(this.user.id);
     const { data, error } = await db
-      .from("profiles")
-      .update({ full_name: nameRes.value, avatar_url: cleanAvatar })
+      .from("users")
+      .update({ name: nameRes.value })
       .eq("id", this.user.id)
       .select("*")
       .single();
 
-    if (error) {
-      return { ok: false, error: error.message };
-    }
-    return { ok: true, profile: data };
-  }
-
-  async changePassword({ newPassword, confirmPassword }) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-
-    const passRes = validatePasswordStrength(newPassword);
-    if (!passRes.ok) return passRes;
-    if (newPassword !== confirmPassword) {
-      return { ok: false, error: "Passwords do not match." };
-    }
-
-    await this._authClient.auth.setSession({
-      access_token: this.session.access_token,
-      refresh_token: this.session.refresh_token,
-    });
-    const { error } = await this._authClient.auth.updateUser({
-      password: passRes.value,
-    });
-    if (error) {
-      return { ok: false, error: friendlyAuthError(error) };
-    }
-    return { ok: true, message: "Password updated successfully." };
+    if (error) return { ok: false, error: error.message };
+    this._setLocalUser(data);
+    return { ok: true, user: data };
   }
 
   async updateUserPreferences({ theme, applicationPreferences }) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-    if (!this.schemaReady) return { ok: true };
+    if (!this.user?.id || !this.schemaReady) return { ok: true };
 
-    const db = this._getUserDbClient();
+    const db = this._getDbClient(this.user.id);
     const { data, error } = await db
       .from("user_preferences")
       .upsert(
@@ -464,11 +289,10 @@ class SupabaseService {
   }
 
   async savePet({ petName, species, personality }) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
+    if (!this.user?.id) return { ok: false, error: "Please enter your name first." };
     if (!this.schemaReady) return { ok: false, skipped: true };
 
-    const db = this._getUserDbClient();
+    const db = this._getDbClient(this.user.id);
     const { data: petRow, error } = await db
       .from("pets")
       .insert({
@@ -503,12 +327,10 @@ class SupabaseService {
   }
 
   async updatePetSettings(petId, settings) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-    if (!this.schemaReady) return { ok: true };
+    if (!this.user?.id || !this.schemaReady) return { ok: true };
 
     const speed = Math.max(0.4, Math.min(2.5, Number(settings.movement_speed ?? 1)));
-    const db = this._getUserDbClient();
+    const db = this._getDbClient(this.user.id);
     const { data, error } = await db
       .from("pet_settings")
       .update({
@@ -526,11 +348,9 @@ class SupabaseService {
   }
 
   async deletePet(petId) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-    if (!this.schemaReady) return { ok: true };
+    if (!this.user?.id || !this.schemaReady) return { ok: true };
 
-    const db = this._getUserDbClient();
+    const db = this._getDbClient(this.user.id);
     const { error } = await db
       .from("pets")
       .delete()
@@ -542,45 +362,12 @@ class SupabaseService {
   }
 
   async deleteAllUserPets() {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-    if (!this.schemaReady) return { ok: true };
+    if (!this.user?.id || !this.schemaReady) return { ok: true };
 
-    const db = this._getUserDbClient();
+    const db = this._getDbClient(this.user.id);
     const { error } = await db.from("pets").delete().eq("user_id", this.user.id);
     if (error) return { ok: false, error: error.message };
     return { ok: true };
-  }
-
-  async deleteAccount({ confirmText }) {
-    const authCheck = await this.ensureAuthenticatedSession();
-    if (!authCheck.ok) return authCheck;
-
-    if (String(confirmText || "").trim() !== "DELETE") {
-      return { ok: false, error: 'Type "DELETE" to confirm account deletion.' };
-    }
-    if (!this._adminClient) {
-      return {
-        ok: false,
-        error: "Server admin credentials are not configured for account deletion.",
-      };
-    }
-
-    // Verify ownership of token via Supabase Auth before deleting
-    const { data: verified, error: verifyErr } = await this._authClient.auth.getUser(
-      this.session.access_token
-    );
-    if (verifyErr || !verified?.user || verified.user.id !== this.user.id) {
-      return { ok: false, error: "Could not verify active user session." };
-    }
-
-    const { error: delErr } = await this._adminClient.auth.admin.deleteUser(this.user.id);
-    if (delErr) {
-      return { ok: false, error: delErr.message };
-    }
-
-    this.clearMemoryAndSession();
-    return { ok: true, authenticated: false, deleted: true };
   }
 }
 

@@ -1,13 +1,13 @@
 import { PetLifecycleStatus } from "../../packages/pet-core/src/index.js";
-import { AuthView } from "./components/AuthView.js";
 import { ControlPanel } from "./components/ControlPanel.js";
 import { MyPetsPanel } from "./components/MyPetsPanel.js";
 import { PetCollection } from "./components/PetCollection.js";
 import { ProfileView } from "./components/ProfileView.js";
+import { WelcomeView } from "./components/WelcomeView.js";
 import { ASSET_URLS } from "./config.js";
 import { createWebFloatingPetBridge } from "./webFloatingPet.js";
 
-function renderUserBar(mountEl, { onToggleProfile, onLogout }) {
+function renderUserBar(mountEl, { onToggleProfile, onSwitchUser }) {
   const bar = document.createElement("div");
   bar.className = "user-bar";
   bar.hidden = true;
@@ -16,23 +16,23 @@ function renderUserBar(mountEl, { onToggleProfile, onLogout }) {
       <img class="user-bar-avatar pixel-art" src="${ASSET_URLS.base}" alt="" width="34" height="34" />
       <div class="user-bar-info">
         <span class="user-bar-name"></span>
-        <span class="user-bar-email"></span>
+        <span class="user-bar-sub">Your Little Pet World</span>
       </div>
     </div>
     <div class="user-bar-actions">
       <button type="button" class="btn btn-outline btn-xs btn-open-profile">PROFILE</button>
-      <button type="button" class="btn btn-ghost btn-xs btn-sign-out">SIGN OUT</button>
+      <button type="button" class="btn btn-ghost btn-xs btn-switch-user">SWITCH USER</button>
     </div>
   `;
   bar.querySelector(".btn-open-profile").addEventListener("click", onToggleProfile);
-  bar.querySelector(".btn-sign-out").addEventListener("click", onLogout);
+  bar.querySelector(".btn-switch-user").addEventListener("click", onSwitchUser);
   mountEl.appendChild(bar);
   return bar;
 }
 
 async function bootstrapControlPanel() {
   const userBarMount = document.getElementById("user-bar-mount");
-  const authMount = document.getElementById("auth-mount");
+  const welcomeMount = document.getElementById("welcome-mount");
   const profileMount = document.getElementById("profile-mount");
   const schemaBannerEl = document.getElementById("schema-banner");
   const workspaceEl = document.getElementById("workspace-sections");
@@ -47,7 +47,7 @@ async function bootstrapControlPanel() {
     ? window.pixelPetAPI
     : await createWebFloatingPetBridge();
 
-  let currentAuth = { authenticated: false };
+  let currentUserState = { entered: false };
   let currentRoster = {
     status: PetLifecycleStatus.AWAY,
     count: 0,
@@ -55,11 +55,9 @@ async function bootstrapControlPanel() {
     pets: [],
   };
 
-  const authView = new AuthView(authMount, {
+  const welcomeView = new WelcomeView(welcomeMount, {
     assetsRootUrl: "../assets",
-    onLogin: (payload) => api.login(payload),
-    onRegister: (payload) => api.register(payload),
-    onResetPassword: (email) => api.resetPassword(email),
+    onEnterWorld: (payload) => api.enterWorld(payload),
   });
 
   const profileView = new ProfileView(profileMount, {
@@ -67,13 +65,11 @@ async function bootstrapControlPanel() {
     onClose: () => {},
     onUpdateProfile: (payload) => api.updateProfile(payload),
     onUpdatePreferences: (payload) => api.updatePreferences(payload),
-    onChangePassword: (payload) => api.changePassword(payload),
-    onDeleteAccount: (payload) => api.deleteAccount(payload),
   });
 
   const userBar = renderUserBar(userBarMount, {
-    onToggleProfile: () => profileView.toggle(currentAuth, currentRoster.count),
-    onLogout: () => api.logout(),
+    onToggleProfile: () => profileView.toggle(currentUserState, currentRoster.count),
+    onSwitchUser: () => api.switchUser(),
   });
 
   const controlPanel = new ControlPanel(controlMount, {
@@ -117,36 +113,35 @@ async function bootstrapControlPanel() {
     },
   });
 
-  const applyAuth = (nextAuth) => {
-    currentAuth = nextAuth || { authenticated: false };
-    const loggedIn = Boolean(currentAuth.authenticated);
+  const applyUserState = (nextState) => {
+    currentUserState = nextState || { entered: false };
+    const entered = Boolean(currentUserState.entered);
 
-    const theme = currentAuth.preferences?.theme || "warm-retro";
+    const theme = currentUserState.preferences?.theme || "warm-retro";
     document.documentElement.dataset.theme = theme;
 
-    if (loggedIn) {
-      authView.hide();
+    if (entered) {
+      welcomeView.hide();
       workspaceEl.hidden = false;
       userBar.hidden = false;
-      const profile = currentAuth.profile || {};
+      const user = currentUserState.user || currentUserState.profile || {};
+      const displayName = user.name || "Friend";
       userBar.querySelector(".user-bar-name").textContent =
-        profile.full_name || "Pixel Pet Trainer";
-      userBar.querySelector(".user-bar-email").textContent = profile.email || "";
-      userBar.querySelector(".user-bar-avatar").src =
-        profile.avatar_url || ASSET_URLS.base;
+        `Hey, ${displayName}! Your pets missed you!`;
+      userBar.querySelector(".user-bar-avatar").src = ASSET_URLS.base;
 
-      if (currentAuth.schemaMissing && currentAuth.schemaMessage) {
+      if (currentUserState.schemaMissing && currentUserState.schemaMessage) {
         schemaBannerEl.hidden = false;
-        schemaBannerEl.textContent = currentAuth.schemaMessage;
+        schemaBannerEl.textContent = currentUserState.schemaMessage;
       } else {
         schemaBannerEl.hidden = true;
       }
 
       if (!profileView.root.hidden) {
-        profileView.render(currentAuth, currentRoster.count);
+        profileView.render(currentUserState, currentRoster.count);
       }
     } else {
-      authView.show();
+      welcomeView.show();
       workspaceEl.hidden = true;
       userBar.hidden = true;
       schemaBannerEl.hidden = true;
@@ -173,20 +168,20 @@ async function bootstrapControlPanel() {
     }
   };
 
-  const unsubAuth = api.onAuthUpdate(applyAuth);
+  const unsubUser = api.onUserUpdate(applyUserState);
   const unsubRoster = api.onRosterUpdate(applyRoster);
 
-  const [initAuth, initRoster] = await Promise.all([
-    api.getAuthState(),
+  const [initUser, initRoster] = await Promise.all([
+    api.getUserState(),
     api.getRosterState(),
   ]);
-  applyAuth(initAuth);
+  applyUserState(initUser);
   applyRoster(initRoster);
 
   window.addEventListener(
     "beforeunload",
     () => {
-      unsubAuth();
+      unsubUser();
       unsubRoster();
       controlPanel.destroy();
       petCollection.destroy();

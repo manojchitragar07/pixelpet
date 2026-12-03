@@ -9,9 +9,9 @@ async function runElectronE2E({
   petWindow,
   petManager,
   supabaseService,
-  applyAuthenticatedBundle,
+  applyUserBundle,
   clearUserRuntimeState,
-  getAuthState,
+  getUserState,
 }) {
   const assert = (cond, msg) => {
     if (!cond) throw new Error(`Electron E2E assertion failed: ${msg}`);
@@ -34,26 +34,29 @@ async function runElectronE2E({
     await Promise.all([waitForLoad(controlWindow), waitForLoad(petWindow)]);
     await sleep(450);
 
-    // 1. When logged out on launch, Auth screen shows and workspace + petWindow stay hidden
-    await supabaseService.logout();
+    // 1. When no local user exists on launch, Welcome screen shows and workspace + petWindow stay hidden
+    await supabaseService.switchUser();
     clearUserRuntimeState();
     await sleep(250);
 
-    const authScreenCheck = await controlWindow.webContents.executeJavaScript(`(() => ({
-      authVisible: !document.querySelector('.auth-card')?.hidden,
+    const welcomeCheck = await controlWindow.webContents.executeJavaScript(`(() => ({
+      welcomeVisible: !document.querySelector('.welcome-card')?.hidden,
       workspaceHidden: !!document.getElementById('workspace-sections')?.hidden,
+      title: document.querySelector('.auth-title')?.textContent?.trim(),
     }))()`);
-    assert(authScreenCheck.authVisible, "Auth screen must show when unauthenticated");
-    assert(authScreenCheck.workspaceHidden, "Workspace must stay hidden when unauthenticated");
-    assert(!petWindow.isVisible(), "Floating pet window must stay hidden when logged out");
+    assert(welcomeCheck.welcomeVisible, "Welcome screen must show when no user has entered");
+    assert(welcomeCheck.workspaceHidden, "Workspace must stay hidden before name entry");
+    assert(
+      welcomeCheck.title === "Welcome to Your Little Pet World!",
+      `Unexpected welcome title: ${welcomeCheck.title}`
+    );
+    assert(!petWindow.isVisible(), "Floating pet window must stay hidden before entering world");
 
-    // 2. Authenticate session into Control Panel
-    applyAuthenticatedBundle({
-      profile: {
+    // 2. Enter world as user into Control Panel
+    applyUserBundle({
+      user: {
         id: "00000000-0000-4000-8000-000000000001",
-        email: "e2e@pixelpet.local",
-        full_name: "Pixel Trainer",
-        avatar_url: "",
+        name: "Pixel Trainer",
         created_at: new Date().toISOString(),
       },
       preferences: {
@@ -65,16 +68,19 @@ async function runElectronE2E({
     });
     await sleep(300);
 
-    const loggedInUI = await controlWindow.webContents.executeJavaScript(`(() => ({
-      authHidden: !!document.querySelector('.auth-card')?.hidden,
+    const enteredUI = await controlWindow.webContents.executeJavaScript(`(() => ({
+      welcomeHidden: !!document.querySelector('.welcome-card')?.hidden,
       workspaceVisible: !document.getElementById('workspace-sections')?.hidden,
       cardCount: document.querySelectorAll('.pet-card').length,
-      userName: document.querySelector('.user-bar-name')?.textContent,
+      greeting: document.querySelector('.user-bar-name')?.textContent?.trim(),
     }))()`);
-    assert(loggedInUI.authHidden, "Auth screen must hide after login");
-    assert(loggedInUI.workspaceVisible, "Control Panel workspace must open after login");
-    assert(loggedInUI.cardCount === 8, `Expected 8 pet cards, got ${loggedInUI.cardCount}`);
-    assert(loggedInUI.userName === "Pixel Trainer", "User bar should show full name");
+    assert(enteredUI.welcomeHidden, "Welcome screen must hide after entering world");
+    assert(enteredUI.workspaceVisible, "Control Panel workspace must open after entering world");
+    assert(enteredUI.cardCount === 8, `Expected 8 pet cards, got ${enteredUI.cardCount}`);
+    assert(
+      enteredUI.greeting === "Hey, Pixel Trainer! Your pets missed you!",
+      `Unexpected greeting: ${enteredUI.greeting}`
+    );
 
     // 3. Add multiple pets (Coco + Piko + Mochi) via Pet Collection
     await controlWindow.webContents.executeJavaScript(`(() => {
@@ -93,21 +99,21 @@ async function runElectronE2E({
     assert(BrowserWindow.getAllWindows().length === 2, "Must keep exactly 2 Electron windows");
     assert(petManager.count === 3, `Expected 3 active pets, got ${petManager.count}`);
 
-    // 4. Verify logout immediately stops all pets, hides overlay, and returns to Auth screen
+    // 4. Verify switching user clears pets, hides overlay, and returns to Welcome screen
     await controlWindow.webContents.executeJavaScript(
-      `document.querySelector('.btn-sign-out').click()`
+      `document.querySelector('.btn-switch-user').click()`
     );
     await sleep(300);
 
-    assert(getAuthState().authenticated === false, "User must be signed out");
-    assert(petManager.count === 0, "Logout must stop and clear all pet instances");
-    assert(!petWindow.isVisible(), "Logout must hide floating pet overlay");
+    assert(getUserState().entered === false, "User state must reset when switching user");
+    assert(petManager.count === 0, "Switch user must stop and clear all pet instances");
+    assert(!petWindow.isVisible(), "Switch user must hide floating pet overlay");
     assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join("; ")}`);
 
-    console.log("AUTH_MULTI_PET_ELECTRON_E2E_PASSED");
+    console.log("SIMPLE_USER_MULTI_PET_ELECTRON_E2E_PASSED");
     app.exit(0);
   } catch (err) {
-    console.error("AUTH_MULTI_PET_ELECTRON_E2E_FAILED:", err);
+    console.error("SIMPLE_USER_MULTI_PET_ELECTRON_E2E_FAILED:", err);
     app.exit(1);
   }
 }
@@ -183,23 +189,30 @@ async function runWebMobileVerification({ app, projectRoot }) {
     const check = await webWin.webContents.executeJavaScript(`(() => ({
       runtime: document.documentElement.dataset.runtime,
       noHorizScroll: document.documentElement.scrollWidth <= window.innerWidth,
-      authVisible: !document.querySelector('.auth-card')?.hidden,
-      hasLoginBtn: document.querySelector('.auth-submit')?.textContent?.trim(),
-      hasForgot: !!document.querySelector('[data-go="reset"]'),
-      hasRegister: !!document.querySelector('[data-go="register"]'),
+      welcomeVisible: !document.querySelector('.welcome-card')?.hidden,
+      title: document.querySelector('.auth-title')?.textContent?.trim(),
+      submitText: document.querySelector('.welcome-submit')?.textContent?.trim(),
+      hasNameInput: !!document.querySelector('input[name="name"]'),
+      hasEmailInput: !!document.querySelector('input[type="email"]'),
+      hasPasswordInput: !!document.querySelector('input[type="password"]'),
     }))()`);
     assert(check.runtime === "web", `Expected web runtime, got ${check.runtime}`);
     assert(check.noHorizScroll, "Mobile 375px layout must not overflow horizontally");
-    assert(check.authVisible, "Auth card should appear on mobile launch when logged out");
-    assert(check.hasLoginBtn === "SIGN IN", `Expected SIGN IN button, got ${check.hasLoginBtn}`);
-    assert(check.hasForgot && check.hasRegister, "Forgot Password and Create Account links must exist");
+    assert(check.welcomeVisible, "Welcome card should appear on mobile launch");
+    assert(
+      check.title === "Welcome to Your Little Pet World!",
+      `Expected welcome title, got ${check.title}`
+    );
+    assert(check.submitText === "Enter World", `Expected Enter World button, got ${check.submitText}`);
+    assert(check.hasNameInput, "Name input must exist");
+    assert(!check.hasEmailInput && !check.hasPasswordInput, "Email and password inputs must be removed");
     assert(notFoundPaths.length === 0, `404 paths detected: ${notFoundPaths.join(", ")}`);
     assert(consoleErrors.length === 0, `Console errors found: ${consoleErrors.join("; ")}`);
 
-    console.log("VERCEL_AUTH_WEB_MOBILE_E2E_PASSED");
+    console.log("VERCEL_SIMPLE_USER_WEB_MOBILE_E2E_PASSED");
     app.exit(0);
   } catch (err) {
-    console.error("VERCEL_AUTH_WEB_MOBILE_E2E_FAILED:", err);
+    console.error("VERCEL_SIMPLE_USER_WEB_MOBILE_E2E_FAILED:", err);
     app.exit(1);
   } finally {
     if (!webWin.isDestroyed()) webWin.destroy();

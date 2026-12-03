@@ -3,7 +3,7 @@ import {
   PetLifecycleStatus,
   PetManager,
 } from "../../packages/pet-core/src/index.js";
-import { WebSupabaseClient } from "./webAuthClient.js";
+import { WebUserClient } from "./webUserClient.js";
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -14,8 +14,8 @@ function getResponsiveSpriteScale(viewportWidth) {
 }
 
 /**
- * Multi-pet Web & Mobile bridge implementing the exact same IPC contract as Electron,
- * backed by browser-safe Supabase Auth + RLS (public key + user JWT only).
+ * Multi-pet Web & Mobile bridge implementing the exact same contract as Electron,
+ * backed by browser-safe Supabase database storage (no email/password auth).
  */
 export async function createWebFloatingPetBridge() {
   const layerEl = document.createElement("div");
@@ -34,14 +34,14 @@ export async function createWebFloatingPetBridge() {
   await renderer.preloadAllSpecies();
 
   const petManager = new PetManager({ maxPets: 12 });
-  const supabase = new WebSupabaseClient();
+  const supabase = new WebUserClient();
   const statusListeners = new Set();
-  const authListeners = new Set();
+  const userListeners = new Set();
 
-  let authState = {
+  let userState = {
     initialized: false,
-    authenticated: false,
-    profile: null,
+    entered: false,
+    user: null,
     preferences: null,
     schemaMissing: false,
     schemaMessage: "",
@@ -71,17 +71,17 @@ export async function createWebFloatingPetBridge() {
     }
   };
 
-  const emitAuth = () => {
-    for (const listener of authListeners) {
-      listener(authState);
+  const emitUser = () => {
+    for (const listener of userListeners) {
+      listener(userState);
     }
   };
 
   const applyBundle = (bundle) => {
-    authState = {
+    userState = {
       initialized: true,
-      authenticated: true,
-      profile: bundle.profile,
+      entered: true,
+      user: bundle.user,
       preferences: bundle.preferences,
       schemaMissing: Boolean(bundle.schemaMissing),
       schemaMessage: bundle.schemaMessage || "",
@@ -93,7 +93,7 @@ export async function createWebFloatingPetBridge() {
     } else {
       petManager.clearImmediate(true);
     }
-    emitAuth();
+    emitUser();
     emitRoster();
   };
 
@@ -120,11 +120,11 @@ export async function createWebFloatingPetBridge() {
   window.addEventListener("resize", syncBounds);
   window.addEventListener("orientationchange", syncBounds);
 
-  const restored = await supabase.restoreSession();
-  if (restored.authenticated) {
+  const restored = await supabase.restoreUser();
+  if (restored.entered) {
     applyBundle(restored);
   } else {
-    authState = { ...authState, initialized: true, authenticated: false };
+    userState = { ...userState, initialized: true, entered: false };
   }
 
   let dragPetId = null;
@@ -154,7 +154,7 @@ export async function createWebFloatingPetBridge() {
       return;
     }
 
-    const hit = authState.authenticated
+    const hit = userState.entered
       ? renderer.hitTest(petManager.getRenderStates(), event.clientX, event.clientY)
       : null;
     canvas.style.pointerEvents = hit ? "auto" : "none";
@@ -162,7 +162,7 @@ export async function createWebFloatingPetBridge() {
   };
 
   const onCanvasPointerDown = (event) => {
-    if (!authState.authenticated) return;
+    if (!userState.entered) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const hit = renderer.hitTest(
       petManager.getRenderStates(),
@@ -202,7 +202,7 @@ export async function createWebFloatingPetBridge() {
   };
 
   const onTouchStartDoc = (event) => {
-    if (!authState.authenticated || event.touches.length !== 1) return;
+    if (!userState.entered || event.touches.length !== 1) return;
     const t = event.touches[0];
     const hit = renderer.hitTest(petManager.getRenderStates(), t.clientX, t.clientY);
     if (hit) {
@@ -223,7 +223,7 @@ export async function createWebFloatingPetBridge() {
     const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
 
-    if (authState.authenticated) {
+    if (userState.entered) {
       petManager.update(dt, cursorPos);
       for (const sp of petManager.drainSparkEvents()) {
         renderer.spawnSparkles(sp.x, sp.y, sp.color, sp.count || 7);
@@ -239,66 +239,48 @@ export async function createWebFloatingPetBridge() {
   rafId = window.requestAnimationFrame(tick);
 
   return {
-    async getAuthState() {
-      return authState;
+    async getUserState() {
+      return userState;
     },
-    async register(payload) {
-      const res = await supabase.register(payload);
-      if (res.authenticated) applyBundle(res);
+    async enterWorld(payload) {
+      const res = await supabase.enterWorld(payload);
+      if (res.entered) applyBundle(res);
       return res;
     },
-    async login(payload) {
-      const res = await supabase.login(payload);
-      if (res.authenticated) applyBundle(res);
-      return res;
-    },
-    async resetPassword(email) {
-      return supabase.resetPassword(email);
-    },
-    async logout() {
-      await supabase.logout();
+    async switchUser() {
+      await supabase.switchUser();
       petManager.clearImmediate(true);
-      authState = {
+      userState = {
         initialized: true,
-        authenticated: false,
-        profile: null,
+        entered: false,
+        user: null,
         preferences: null,
         schemaMissing: false,
         schemaMessage: "",
       };
-      emitAuth();
+      emitUser();
       emitRoster();
-      return { ok: true, authenticated: false };
+      return { ok: true, entered: false };
     },
     async updateProfile(payload) {
       const res = await supabase.updateProfile(payload);
-      if (res.ok && res.profile) {
-        authState = { ...authState, profile: res.profile };
-        emitAuth();
+      if (res.ok && res.user) {
+        userState = { ...userState, user: res.user };
+        emitUser();
       }
       return res;
-    },
-    async changePassword(payload) {
-      return supabase.changePassword(payload);
     },
     async updatePreferences(payload) {
       const res = await supabase.updatePreferences(payload);
       if (res.ok && res.preferences) {
-        authState = { ...authState, preferences: res.preferences };
-        emitAuth();
+        userState = { ...userState, preferences: res.preferences };
+        emitUser();
       }
       return res;
     },
-    async deleteAccount() {
-      return {
-        ok: false,
-        error:
-          "For security, permanent account deletion runs via the Electron desktop app where admin keys stay off the browser.",
-      };
-    },
-    onAuthUpdate(callback) {
-      authListeners.add(callback);
-      return () => authListeners.delete(callback);
+    onUserUpdate(callback) {
+      userListeners.add(callback);
+      return () => userListeners.delete(callback);
     },
 
     async getStatus() {
@@ -308,7 +290,7 @@ export async function createWebFloatingPetBridge() {
       return getRosterPayload();
     },
     async addPet(speciesId = "mochi") {
-      if (!authState.authenticated) return { added: false, ...getRosterPayload() };
+      if (!userState.entered) return { added: false, ...getRosterPayload() };
       const res = petManager.addPet(speciesId);
       if (res.added) {
         const saved = await supabase.savePet({
@@ -322,7 +304,9 @@ export async function createWebFloatingPetBridge() {
             petManager.pets.delete(res.pet.id);
             inst.id = saved.pet.id;
             inst.dbId = saved.pet.id;
-            inst.applySettings(saved.pet.settings);
+            if (saved.pet.settings) {
+              inst.applySettings(saved.pet.settings);
+            }
             petManager.pets.set(saved.pet.id, inst);
             emitRoster();
           }
@@ -379,7 +363,6 @@ export async function createWebFloatingPetBridge() {
     destroy() {
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
-        rafId = null;
       }
       window.removeEventListener("resize", syncBounds);
       window.removeEventListener("orientationchange", syncBounds);
@@ -388,10 +371,6 @@ export async function createWebFloatingPetBridge() {
       canvas.removeEventListener("pointerdown", onCanvasPointerDown);
       canvas.removeEventListener("pointerup", finishDrag);
       canvas.removeEventListener("pointercancel", finishDrag);
-      statusListeners.clear();
-      authListeners.clear();
-      petManager.dispose();
-      renderer.clear();
       layerEl.remove();
     },
   };

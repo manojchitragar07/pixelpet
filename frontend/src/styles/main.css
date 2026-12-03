@@ -624,7 +624,7 @@ html[data-runtime="web"] .app-shell {
   font-weight: 700;
 }
 
-.user-bar-email {
+.user-bar-sub {
   font-size: 0.75rem;
   color: var(--ink-muted);
 }
@@ -635,7 +635,8 @@ html[data-runtime="web"] .app-shell {
   gap: 0.45rem;
 }
 
-/* Auth Card */
+/* Welcome Card */
+.welcome-card,
 .auth-card {
   max-width: 440px;
   width: 100%;

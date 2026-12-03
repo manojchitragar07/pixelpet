@@ -2,6 +2,8 @@ const { app, safeStorage } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 class SessionStore {
   constructor(customPath = null) {
     this._customPath = customPath;
@@ -9,20 +11,19 @@ class SessionStore {
 
   _getFilePath() {
     if (this._customPath) return this._customPath;
-    return path.join(app.getPath("userData"), "pixel-pet-session.dat");
+    return path.join(app.getPath("userData"), "pixel-pet-user.dat");
   }
 
-  save(session) {
-    if (!session || !session.access_token || !session.refresh_token) {
+  save(user) {
+    if (!user || !user.id || !UUID_RE.test(String(user.id))) {
       this.clear();
       return;
     }
     const filePath = this._getFilePath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const payload = JSON.stringify({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      expires_at: session.expires_at || null,
+      id: String(user.id),
+      name: String(user.name || ""),
     });
 
     if (safeStorage && safeStorage.isEncryptionAvailable()) {
@@ -42,12 +43,17 @@ class SessionStore {
     if (!fs.existsSync(filePath)) return null;
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (parsed.enc) {
-        if (!safeStorage || !safeStorage.isEncryptionAvailable()) return null;
-        const decrypted = safeStorage.decryptString(Buffer.from(parsed.data, "base64"));
-        return JSON.parse(decrypted);
+      const raw = parsed.enc
+        ? safeStorage && safeStorage.isEncryptionAvailable()
+          ? JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, "base64")))
+          : null
+        : JSON.parse(parsed.data);
+
+      if (!raw?.id || !UUID_RE.test(String(raw.id))) {
+        this.clear();
+        return null;
       }
-      return JSON.parse(parsed.data);
+      return { id: String(raw.id), name: String(raw.name || "") };
     } catch {
       this.clear();
       return null;

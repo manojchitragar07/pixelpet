@@ -10,18 +10,14 @@ function subscribe(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld("pixelPetAPI", {
-  // Authentication & User Account (main process keeps secrets & tokens isolated)
-  getAuthState: () => ipcRenderer.invoke("auth:get-state"),
-  register: (payload) => ipcRenderer.invoke("auth:register", payload),
-  login: (payload) => ipcRenderer.invoke("auth:login", payload),
-  resetPassword: (email) => ipcRenderer.invoke("auth:reset-password", email),
-  logout: () => ipcRenderer.invoke("auth:logout"),
-  updateProfile: (payload) => ipcRenderer.invoke("auth:update-profile", payload),
-  changePassword: (payload) => ipcRenderer.invoke("auth:change-password", payload),
+  // Simple Name-Based User Profile & Preferences
+  getUserState: () => ipcRenderer.invoke("user:get-state"),
+  enterWorld: (payload) => ipcRenderer.invoke("user:enter-world", payload),
+  switchUser: () => ipcRenderer.invoke("user:switch"),
+  updateProfile: (payload) => ipcRenderer.invoke("user:update-profile", payload),
   updatePreferences: (payload) =>
-    ipcRenderer.invoke("auth:update-preferences", payload),
-  deleteAccount: (payload) => ipcRenderer.invoke("auth:delete-account", payload),
-  onAuthUpdate: (callback) => subscribe("auth:state-update", callback),
+    ipcRenderer.invoke("user:update-preferences", payload),
+  onUserUpdate: (callback) => subscribe("user:state-update", callback),
 
   // Control Panel & Multi-Pet Management
   getStatus: () => ipcRenderer.invoke("pet:get-roster"),

@@ -17,10 +17,10 @@ const HORIZONTAL_MARGIN = 54;
 let PetLifecycleStatus;
 let petManager;
 let supabaseService;
-let authState = {
+let userState = {
   initialized: false,
-  authenticated: false,
-  profile: null,
+  entered: false,
+  user: null,
   preferences: null,
   schemaMissing: false,
   schemaMessage: "",
@@ -108,9 +108,9 @@ function getRenderFramePayload() {
   };
 }
 
-function broadcastAuthState() {
+function broadcastUserState() {
   if (controlWindow && !controlWindow.isDestroyed()) {
-    controlWindow.webContents.send("auth:state-update", authState);
+    controlWindow.webContents.send("user:state-update", userState);
   }
 }
 
@@ -129,7 +129,7 @@ function broadcastRenderFrame() {
 function syncPetWindowVisibility() {
   if (!petWindow || petWindow.isDestroyed()) return;
   const hasPets =
-    authState.authenticated && petManager && petManager.count > 0;
+    userState.entered && petManager && petManager.count > 0;
   if (hasPets) {
     if (petReadyToShow && !petWindow.isVisible()) {
       syncWorkAreaAndBounds();
@@ -145,7 +145,7 @@ function syncPetWindowVisibility() {
 }
 
 function hitTestScreenPoint(screenPoint) {
-  if (!authState.authenticated || !petManager || petManager.count === 0) {
+  if (!userState.entered || !petManager || petManager.count === 0) {
     return false;
   }
   const localX = screenPoint.x - workArea.x;
@@ -174,7 +174,7 @@ function startSimulationLoop() {
   if (loopTimer !== null) return;
   lastTickMs = performance.now();
   loopTimer = setInterval(() => {
-    if (!authState.authenticated || !petManager || petManager.count === 0) {
+    if (!userState.entered || !petManager || petManager.count === 0) {
       stopSimulationLoop();
       syncPetWindowVisibility();
       return;
@@ -219,10 +219,10 @@ function clearUserRuntimeState() {
   if (petManager) {
     petManager.clearImmediate(true);
   }
-  authState = {
+  userState = {
     initialized: true,
-    authenticated: false,
-    profile: null,
+    entered: false,
+    user: null,
     preferences: null,
     schemaMissing: false,
     schemaMessage: "",
@@ -230,14 +230,14 @@ function clearUserRuntimeState() {
   syncPetWindowVisibility();
   broadcastRenderFrame();
   broadcastRoster();
-  broadcastAuthState();
+  broadcastUserState();
 }
 
-function applyAuthenticatedBundle(bundle) {
-  authState = {
+function applyUserBundle(bundle) {
+  userState = {
     initialized: true,
-    authenticated: true,
-    profile: bundle.profile,
+    entered: true,
+    user: bundle.user,
     preferences: bundle.preferences,
     schemaMissing: Boolean(bundle.schemaMissing),
     schemaMessage: bundle.schemaMessage || "",
@@ -259,8 +259,8 @@ function applyAuthenticatedBundle(bundle) {
   }
 
   broadcastRoster();
-  broadcastAuthState();
-  return authState;
+  broadcastUserState();
+  return userState;
 }
 
 function createControlWindow() {
@@ -357,8 +357,8 @@ function ensurePetWindow() {
 }
 
 async function handleAddPet(speciesId = "mochi") {
-  if (!authState.authenticated) {
-    return { added: false, error: "Please sign in first.", ...getRosterPayload() };
+  if (!userState.entered) {
+    return { added: false, error: "Please enter your name first.", ...getRosterPayload() };
   }
   ensurePetWindow();
   syncWorkAreaAndBounds();
@@ -368,7 +368,7 @@ async function handleAddPet(speciesId = "mochi") {
     return { ...res, ...getRosterPayload() };
   }
 
-  // Persist to Supabase under authenticated user (RLS enforced)
+  // Persist to Supabase under current user
   const saved = await supabaseService.savePet({
     petName: res.pet.name,
     species: res.pet.speciesId,
@@ -382,7 +382,9 @@ async function handleAddPet(speciesId = "mochi") {
       petManager.pets.delete(res.pet.id);
       inst.id = saved.pet.id;
       inst.dbId = saved.pet.id;
-      inst.applySettings(saved.pet.settings);
+      if (saved.pet.settings) {
+        inst.applySettings(saved.pet.settings);
+      }
       petManager.pets.set(saved.pet.id, inst);
       broadcastRoster();
     }
@@ -395,8 +397,8 @@ async function handleAddPet(speciesId = "mochi") {
 }
 
 async function handleAddPets(speciesIds = []) {
-  if (!authState.authenticated) {
-    return { added: [], error: "Please sign in first.", ...getRosterPayload() };
+  if (!userState.entered) {
+    return { added: [], error: "Please enter your name first.", ...getRosterPayload() };
   }
   const added = [];
   for (const speciesId of speciesIds) {
@@ -411,7 +413,7 @@ async function handleAddPets(speciesIds = []) {
 }
 
 async function handleRemovePet(petId = null) {
-  if (!authState.authenticated) {
+  if (!userState.entered) {
     return { removing: false, ...getRosterPayload() };
   }
   const target = petId
@@ -430,7 +432,7 @@ async function handleRemovePet(petId = null) {
 }
 
 async function handleRemoveAll() {
-  if (!authState.authenticated) {
+  if (!userState.entered) {
     return { removingCount: 0, ...getRosterPayload() };
   }
   const res = petManager.removeAllPets();
@@ -453,14 +455,14 @@ async function initCoreEngine() {
     syncPetWindowVisibility();
   });
 
-  const restored = await supabaseService.restoreSession();
-  if (restored.authenticated) {
-    applyAuthenticatedBundle(restored);
+  const restored = await supabaseService.restoreUser();
+  if (restored.entered) {
+    applyUserBundle(restored);
   } else {
-    authState = {
+    userState = {
       initialized: true,
-      authenticated: false,
-      profile: null,
+      entered: false,
+      user: null,
       preferences: null,
       schemaMissing: false,
       schemaMessage: restored.error || "",
@@ -468,61 +470,37 @@ async function initCoreEngine() {
   }
 }
 
-// Auth & Account IPC Handlers
-ipcMain.handle("auth:get-state", () => authState);
+// Simple Name-Based User IPC Handlers
+ipcMain.handle("user:get-state", () => userState);
 
-ipcMain.handle("auth:register", async (_e, payload) => {
-  const res = await supabaseService.register(payload || {});
-  if (res.authenticated) {
-    applyAuthenticatedBundle(res);
+ipcMain.handle("user:enter-world", async (_e, payload) => {
+  const res = await supabaseService.enterWorld(payload || {});
+  if (res.entered) {
+    applyUserBundle(res);
   }
   return res;
 });
 
-ipcMain.handle("auth:login", async (_e, payload) => {
-  const res = await supabaseService.login(payload || {});
-  if (res.authenticated) {
-    applyAuthenticatedBundle(res);
-  }
-  return res;
-});
-
-ipcMain.handle("auth:reset-password", async (_e, email) => {
-  return supabaseService.requestPasswordReset(email);
-});
-
-ipcMain.handle("auth:logout", async () => {
-  await supabaseService.logout();
+ipcMain.handle("user:switch", async () => {
+  await supabaseService.switchUser();
   clearUserRuntimeState();
-  return { ok: true, authenticated: false };
+  return { ok: true, entered: false };
 });
 
-ipcMain.handle("auth:update-profile", async (_e, payload) => {
+ipcMain.handle("user:update-profile", async (_e, payload) => {
   const res = await supabaseService.updateProfile(payload || {});
-  if (res.ok && res.profile) {
-    authState = { ...authState, profile: res.profile };
-    broadcastAuthState();
+  if (res.ok && res.user) {
+    userState = { ...userState, user: res.user };
+    broadcastUserState();
   }
   return res;
 });
 
-ipcMain.handle("auth:change-password", async (_e, payload) => {
-  return supabaseService.changePassword(payload || {});
-});
-
-ipcMain.handle("auth:update-preferences", async (_e, payload) => {
+ipcMain.handle("user:update-preferences", async (_e, payload) => {
   const res = await supabaseService.updateUserPreferences(payload || {});
   if (res.ok && res.preferences) {
-    authState = { ...authState, preferences: res.preferences };
-    broadcastAuthState();
-  }
-  return res;
-});
-
-ipcMain.handle("auth:delete-account", async (_e, payload) => {
-  const res = await supabaseService.deleteAccount(payload || {});
-  if (res.ok && res.deleted) {
-    clearUserRuntimeState();
+    userState = { ...userState, preferences: res.preferences };
+    broadcastUserState();
   }
   return res;
 });
@@ -534,13 +512,13 @@ ipcMain.handle("pet:add-many", (_e, speciesIds) => handleAddPets(speciesIds));
 ipcMain.handle("pet:remove", (_e, petId) => handleRemovePet(petId));
 ipcMain.handle("pet:remove-all", () => handleRemoveAll());
 ipcMain.handle("pet:toggle-pause", (_e, petId) => {
-  if (!authState.authenticated) return getRosterPayload();
+  if (!userState.entered) return getRosterPayload();
   const updated = petManager.togglePausePet(petId);
   broadcastRenderFrame();
   return { pet: updated, ...getRosterPayload() };
 });
 ipcMain.handle("pet:update-settings", async (_e, { petId, settings }) => {
-  if (!authState.authenticated) return { ok: false, error: "Not authenticated." };
+  if (!userState.entered) return { ok: false, error: "Please enter your name first." };
   const updated = petManager.updatePetSettings(petId, settings);
   if (updated?.dbId) {
     await supabaseService.updatePetSettings(updated.dbId, updated.settings);
@@ -550,13 +528,13 @@ ipcMain.handle("pet:update-settings", async (_e, { petId, settings }) => {
 ipcMain.handle("pet-layer:get-frame", () => getRenderFramePayload());
 
 ipcMain.on("pet-layer:click", (_e, petId) => {
-  if (authState.authenticated && petManager.clickPet(petId)) {
+  if (userState.entered && petManager.clickPet(petId)) {
     broadcastRenderFrame();
   }
 });
 
 ipcMain.on("pet-layer:drag-start", (_e, { petId, screenX, screenY }) => {
-  if (!authState.authenticated) return;
+  if (!userState.entered) return;
   const pet = petManager.pets.get(petId);
   if (!pet || pet.isExiting || pet.paused) return;
   pet.dragging = true;
@@ -629,9 +607,9 @@ if (!gotLock) {
         petWindow,
         petManager,
         supabaseService,
-        applyAuthenticatedBundle,
+        applyUserBundle,
         clearUserRuntimeState,
-        getAuthState: () => authState,
+        getUserState: () => userState,
       });
     }
   });
