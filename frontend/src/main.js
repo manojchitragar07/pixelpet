@@ -7,9 +7,10 @@ import { WelcomeView } from "./components/WelcomeView.js";
 import { ASSET_URLS } from "./config.js";
 import { createWebFloatingPetBridge } from "./webFloatingPet.js";
 
-function renderUserBar(mountEl, { onToggleProfile, onSwitchUser }) {
-  const bar = document.createElement("div");
+function renderUserBar(mountEl, { onHome, onToggleProfile, onSwitchUser }) {
+  const bar = document.createElement("nav");
   bar.className = "user-bar";
+  bar.setAttribute("aria-label", "Main navigation");
   bar.hidden = true;
   bar.innerHTML = `
     <div class="user-bar-left">
@@ -20,10 +21,12 @@ function renderUserBar(mountEl, { onToggleProfile, onSwitchUser }) {
       </div>
     </div>
     <div class="user-bar-actions">
+      <button type="button" class="btn btn-outline btn-xs btn-nav-home is-active">HOME</button>
       <button type="button" class="btn btn-outline btn-xs btn-open-profile">PROFILE</button>
       <button type="button" class="btn btn-ghost btn-xs btn-switch-user">SWITCH USER</button>
     </div>
   `;
+  bar.querySelector(".btn-nav-home").addEventListener("click", onHome);
   bar.querySelector(".btn-open-profile").addEventListener("click", onToggleProfile);
   bar.querySelector(".btn-switch-user").addEventListener("click", onSwitchUser);
   mountEl.appendChild(bar);
@@ -55,6 +58,14 @@ async function bootstrapControlPanel() {
     pets: [],
   };
 
+  const syncNavActive = () => {
+    const profileOpen = !profileView.root.hidden;
+    const homeBtn = userBar.querySelector(".btn-nav-home");
+    const profileBtn = userBar.querySelector(".btn-open-profile");
+    if (homeBtn) homeBtn.classList.toggle("is-active", !profileOpen);
+    if (profileBtn) profileBtn.classList.toggle("is-active", profileOpen);
+  };
+
   const welcomeView = new WelcomeView(welcomeMount, {
     assetsRootUrl: "../assets",
     onEnterWorld: (payload) => api.enterWorld(payload),
@@ -62,13 +73,26 @@ async function bootstrapControlPanel() {
 
   const profileView = new ProfileView(profileMount, {
     assetsRootUrl: "../assets",
-    onClose: () => {},
+    onClose: () => {
+      syncNavActive();
+    },
     onUpdateProfile: (payload) => api.updateProfile(payload),
     onUpdatePreferences: (payload) => api.updatePreferences(payload),
   });
 
   const userBar = renderUserBar(userBarMount, {
-    onToggleProfile: () => profileView.toggle(currentUserState, currentRoster.count),
+    onHome: () => {
+      profileView.close();
+      if (currentUserState.entered) {
+        workspaceEl.hidden = false;
+      }
+      syncNavActive();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    onToggleProfile: () => {
+      profileView.toggle(currentUserState, currentRoster.count);
+      syncNavActive();
+    },
     onSwitchUser: () => api.switchUser(),
   });
 
@@ -140,6 +164,7 @@ async function bootstrapControlPanel() {
       if (!profileView.root.hidden) {
         profileView.render(currentUserState, currentRoster.count);
       }
+      syncNavActive();
     } else {
       welcomeView.show();
       workspaceEl.hidden = true;
@@ -147,6 +172,7 @@ async function bootstrapControlPanel() {
       schemaBannerEl.hidden = true;
       profileView.close();
       petCollection.clearSelection();
+      syncNavActive();
     }
   };
 

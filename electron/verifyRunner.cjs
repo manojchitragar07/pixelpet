@@ -68,19 +68,39 @@ async function runElectronE2E({
     });
     await sleep(300);
 
-    const enteredUI = await controlWindow.webContents.executeJavaScript(`(() => ({
-      welcomeHidden: !!document.querySelector('.welcome-card')?.hidden,
-      workspaceVisible: !document.getElementById('workspace-sections')?.hidden,
-      cardCount: document.querySelectorAll('.pet-card').length,
-      greeting: document.querySelector('.user-bar-name')?.textContent?.trim(),
-    }))()`);
-    assert(enteredUI.welcomeHidden, "Welcome screen must hide after entering world");
+    const enteredUI = await controlWindow.webContents.executeJavaScript(`(() => {
+      const wc = document.querySelector('.welcome-card');
+      const homeBtn = document.querySelector('.btn-nav-home');
+      const profBtn = document.querySelector('.btn-open-profile');
+      return {
+        welcomeRemoved: !wc || wc.hidden,
+        workspaceVisible: !document.getElementById('workspace-sections')?.hidden,
+        navVisible: !document.querySelector('.user-bar')?.hidden,
+        hasHomeBtn: !!homeBtn && homeBtn.textContent.trim() === 'HOME',
+        hasProfileBtn: !!profBtn && profBtn.textContent.trim() === 'PROFILE',
+        cardCount: document.querySelectorAll('.pet-card').length,
+        greeting: document.querySelector('.user-bar-name')?.textContent?.trim(),
+      };
+    })()`);
+    assert(enteredUI.welcomeRemoved, "Welcome screen must be removed after entering world");
     assert(enteredUI.workspaceVisible, "Control Panel workspace must open after entering world");
+    assert(enteredUI.navVisible, "Nav bar must be visible after entering world");
+    assert(enteredUI.hasHomeBtn && enteredUI.hasProfileBtn, "HOME and PROFILE buttons must display in nav bar");
     assert(enteredUI.cardCount === 8, `Expected 8 pet cards, got ${enteredUI.cardCount}`);
     assert(
       enteredUI.greeting === "Hey, Pixel Trainer! Your pets missed you!",
       `Unexpected greeting: ${enteredUI.greeting}`
     );
+
+    // 2b. Verify PROFILE and HOME navbar navigation toggle cleanly
+    const navFlow = await controlWindow.webContents.executeJavaScript(`(() => {
+      document.querySelector('.btn-open-profile').click();
+      const openAfterProfile = !document.querySelector('.profile-section')?.hidden;
+      document.querySelector('.btn-nav-home').click();
+      const closedAfterHome = !!document.querySelector('.profile-section')?.hidden;
+      return { openAfterProfile, closedAfterHome };
+    })()`);
+    assert(navFlow.openAfterProfile && navFlow.closedAfterHome, "PROFILE and HOME nav buttons must open/close profile cleanly");
 
     // 3. Add multiple pets (Coco + Piko + Mochi) via Pet Collection
     await controlWindow.webContents.executeJavaScript(`(() => {

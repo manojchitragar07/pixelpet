@@ -3,6 +3,7 @@
  */
 export class WelcomeView {
   constructor(mountEl, { assetsRootUrl = "../assets", onEnterWorld }) {
+    this._mountEl = mountEl;
     this._assetsRootUrl = assetsRootUrl.replace(/\/+$/, "");
     this._onEnterWorld = onEnterWorld;
     this._busy = false;
@@ -11,7 +12,7 @@ export class WelcomeView {
     this.root.className = "section-card welcome-card";
 
     this._render();
-    mountEl.appendChild(this.root);
+    this._mountEl.appendChild(this.root);
   }
 
   _setFeedback(message = "", kind = "error") {
@@ -104,9 +105,18 @@ export class WelcomeView {
 
   show() {
     this.root.hidden = false;
+    this._setFeedback("");
+    const input = this.root.querySelector('input[name="name"]');
+    if (input) input.value = "";
+    if (!this.root.isConnected && this._mountEl) {
+      this._mountEl.appendChild(this.root);
+    }
   }
 
   hide() {
     this.root.hidden = true;
+    if (this.root.isConnected) {
+      this.root.remove();
+    }
   }
 }

@@ -54,6 +54,10 @@ html[data-theme="cozy-lavender"] {
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -632,7 +636,15 @@ html[data-runtime="web"] .app-shell {
 .user-bar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.45rem;
+}
+
+.user-bar-actions .btn.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink);
+  border-color: var(--border-pixel);
+  box-shadow: 2px 2px 0 var(--border-pixel);
 }
 
 /* Welcome Card */
